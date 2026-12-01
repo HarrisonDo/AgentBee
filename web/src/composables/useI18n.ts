@@ -2,10 +2,12 @@ import { computed, ref } from 'vue';
 
 export type Locale = 'zh' | 'en';
 
-const STORAGE_KEY = 'beeweb.locale';
+const STORAGE_KEY = 'agentbee.locale';
 
 const messages = {
   zh: {
+viewAllFiles: '查看全部',
+    copyLocalPath: '复制路径',
     activeWaiting: '等待连接',
     activeConnected: '已连接',
     noUrl: '未设置 URL',
@@ -122,7 +124,7 @@ const messages = {
     sendShortcutHint: 'Enter 发送 · Ctrl/⌘+Enter 换行',
     sendShortcutHintMobile: 'Enter 换行 · 点右侧按钮发送',
     items: '条',
-    roleUser: '你',
+    roleUser: '我',
     roleAssistant: 'AgentBee',
     roleSystem: '系统',
     roleError: '错误',
@@ -134,6 +136,11 @@ const messages = {
     noResponseEnded: '未收到回复，对话已结束。',
     tools: '工具',
     ranCommands: '已运行',
+    executedTools: '已调用 {count} 次工具',
+    showFullResult: '显示全部',
+    showLessResult: '收起长结果',
+    newChatContent: '有新内容',
+    toolResultPending: '等待工具结果…',
     command: '条命令',
     commands: '条命令',
     toolCalls: '工具调用',
@@ -150,6 +157,7 @@ const messages = {
     copied: '已复制',
     editMessage: '编辑',
     resendMessage: '重新发送',
+    resendHistoryTextOnly: '仅重发文字（不含图片和文件）',
     saveEdit: '保存',
     cancelEdit: '取消',
     attachFiles: '上传文件',
@@ -185,6 +193,7 @@ const messages = {
     subAgent: '专家',
     subAgents: '专家',
     closeSubAgent: '关闭专家面板',
+    subAgentDeleteFailed: '删除专家失败，请检查连接后重试。',
     deleteSubAgent: '删除专家',
     resizeSubAgentPanel: '调整专家面板宽度',
     resizePreviewPanel: '调整文件预览面板宽度',
@@ -194,6 +203,8 @@ const messages = {
     subAgentStopped: '已停止',
   },
   en: {
+viewAllFiles: 'View all',
+    copyLocalPath: 'Copy path',
     activeWaiting: 'Waiting',
     activeConnected: 'Connected',
     noUrl: 'No URL',
@@ -322,6 +333,11 @@ const messages = {
     noResponseEnded: 'No response received. Conversation ended.',
     tools: 'Tools',
     ranCommands: 'Ran',
+    executedTools: 'Called tools {count} times',
+    showFullResult: 'Show all',
+    showLessResult: 'Show less',
+    newChatContent: 'New content',
+    toolResultPending: 'Waiting for tool result…',
     command: 'command',
     commands: 'commands',
     toolCalls: 'Tool calls',
@@ -338,6 +354,7 @@ const messages = {
     copied: 'Copied',
     editMessage: 'Edit',
     resendMessage: 'Resend',
+    resendHistoryTextOnly: 'Resend text only (without images or files)',
     saveEdit: 'Save',
     cancelEdit: 'Cancel',
     attachFiles: 'Upload files',
@@ -373,6 +390,7 @@ const messages = {
     subAgent: 'Expert',
     subAgents: 'Experts',
     closeSubAgent: 'Close Expert panel',
+    subAgentDeleteFailed: 'Failed to delete the Expert. Check the connection and retry.',
     deleteSubAgent: 'Delete Expert',
     resizeSubAgentPanel: 'Resize Expert panel',
     resizePreviewPanel: 'Resize file preview panel',

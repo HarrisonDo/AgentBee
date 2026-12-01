@@ -23,8 +23,6 @@ namespace modules\agent_core;
 use modules\agent_core\lib\context;
 use modules\agent_core\lib\utils;
 use Nervsys\Core\Factory;
-use Nervsys\Core\Lib\Error;
-use Nervsys\Core\Lib\IOData;
 use Nervsys\Core\Mgr\SocketMgr;
 use Nervsys\Core\Reflect;
 use Nervsys\Core\System;
@@ -54,12 +52,11 @@ final class core extends Factory
         $this->init();
 
         $this->utils     = utils::new();
-        $this->error     = Error::new();
-        $this->IOData    = IOData::new();
         $this->context   = context::new();
         $this->socketMgr = SocketMgr::new(WORKER_MAIN);
 
-        $this->utils->agent_config = $this->utils->config->get(true, $reload);
+        $this->utils->config->get(true, $reload);
+        $this->context->setApiType($this->utils->config->agent_config['agent_llm']['api_type']);
     }
 
     /**
@@ -96,8 +93,8 @@ final class core extends Factory
 
         $context    = json_encode($llm_params + $llm_tools + ['contents' => $history], JSON_FORMAT);
         $compressed = gzdeflate($context, 1);
-        $inputs     = (int)(strlen($compressed) * 1.1);
-        $outputs    = ($this->utils->agent_config['agent_llm']['model_ctx'] ?? 131072) - $inputs;
+        $inputs     = (int)(strlen($compressed) * 1.2);
+        $outputs    = ($this->utils->config->agent_config['agent_llm']['model_ctx'] ?? 131072) - $inputs;
 
         unset($type, $session_id, $worker_name, $llm_params, $llm_tools, $history, $key, $item, $contents, $context, $compressed, $inputs);
         return $outputs;
@@ -171,9 +168,9 @@ final class core extends Factory
         $this->IOData->src_argv = [];
 
         $results = [
-            'call_id'     => $call_id,
-            'call_name'   => $call_name,
-            'call_result' => $call_result
+            'id'      => $call_id,
+            'name'    => $call_name,
+            'content' => $call_result
         ];
 
         unset($call_id, $call_name, $tool_call_args, $module_name, $method_name, $fn_params, $fn_args, $tool_result, $call_result);

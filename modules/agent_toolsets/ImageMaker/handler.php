@@ -41,13 +41,13 @@ class handler extends Factory
      */
     private function loadConfig(agent_core $agent_core): array
     {
-        $this->message_id = hash('md5', uniqid(microtime() . true));
+        $this->message_id = $agent_core->core->utils->UUIDv4();
 
         if ([] !== $this->config) {
             return $this->config;
         }
 
-        $config_path = $agent_core->utils->config->config_dir . DIRECTORY_SEPARATOR . 'ImageMaker.json';
+        $config_path = $agent_core->core->utils->config->config_path . DIRECTORY_SEPARATOR . 'ImageMaker.json';
 
         if (!is_file($config_path)) {
             throw new \Exception('配置文件不存在：' . $config_path);
@@ -66,7 +66,7 @@ class handler extends Factory
         }
 
         $this->config    = $config;
-        $this->save_path = rtrim($agent_core->utils->agent_config['workspace_path'], '\\/') . DIRECTORY_SEPARATOR . 'ImageMaker' . DIRECTORY_SEPARATOR;
+        $this->save_path = rtrim($agent_core->core->utils->config->agent_config['workspace_path'], '\\/') . DIRECTORY_SEPARATOR . 'ImageMaker' . DIRECTORY_SEPARATOR;
 
         if (!is_dir($this->save_path)) {
             try {
@@ -156,24 +156,24 @@ class handler extends Factory
 
             foreach ($payload_data['edit_images'] as $image_path) {
                 $image_binary = file_get_contents($image_path);
-                $image_type   = $agent_core->utils->getimagetype($image_binary);
+                $image_type   = $agent_core->core->utils->getimagetype($image_binary);
 
                 if ('' === $image_type) {
                     throw new \RuntimeException('Image type is not supported: ' . $image_path);
                 }
 
-                $files['images'][] = ['image_url' => $agent_core->utils->resizeImage($image_binary, 4096, 4096)];
+                $files['images'][] = ['image_url' => $agent_core->core->utils->resizeImage($image_binary, 4096, 4096)];
             }
 
             if ('' !== $payload_data['mask_image']) {
                 $image_binary = file_get_contents($payload_data['mask_image']);
-                $image_type   = $agent_core->utils->getimagetype($image_binary);
+                $image_type   = $agent_core->core->utils->getimagetype($image_binary);
 
                 if ('' === $image_type) {
                     throw new \RuntimeException('Mask Image type is not supported: ' . $payload_data['mask_image']);
                 }
 
-                $files['mask'] = $agent_core->utils->resizeImage($image_binary, 4096, 4096);
+                $files['mask'] = $agent_core->core->utils->resizeImage($image_binary, 4096, 4096);
             }
 
             if ([] === $files) {
@@ -209,7 +209,7 @@ class handler extends Factory
             $saved_files   = [];
             $output_format = $response['output_format'] ?? $this->format;
 
-            $message = $agent_core->utils->getMarker(
+            $message = $agent_core->core->utils->getMarker(
                 WORKER_MAIN,
                 WORKER_MAIN,
                 'Assistant',
@@ -220,9 +220,11 @@ class handler extends Factory
             );
 
             foreach ($response['data'] as $value) {
+                $image_base64 = 'data:image/' . $output_format . ';base64,' . $value['b64_json'];
+
                 $agent_core->core->sendImageMessage(
                     $message,
-                    'data:image/' . $output_format . ';base64,' . $value['b64_json'],
+                    $image_base64,
                     $this->prompt,
                 );
 
@@ -233,18 +235,34 @@ class handler extends Factory
                     }
 
                     $micro_sec   = substr(microtime(), 2, 8);
-                    $file_name   = date('Y-m-d') . '_' . $micro_sec . '.' . $output_format;
-                    $file_path   = $this->save_path . $file_name;
+                    $filename    = date('Y-m-d') . '_' . $micro_sec . '.' . $output_format;
+                    $file_path   = $this->save_path . $filename;
                     $save_result = file_put_contents($file_path, $image_binary);
 
                     $saved_files[] = [
-                        'file_name'  => $file_name,
+                        'filename'   => $filename,
                         'file_path'  => $file_path,
                         'save_bytes' => $save_result ?: 0,
                     ];
+
+                    $agent_core->memory->saveChat(
+                        $session_id,
+                        $this->message_id,
+                        $process_name,
+                        0,
+                        'assistant',
+                        [
+                            'content' => $this->prompt,
+                            'images'  => [
+                                'filename'   => $filename,
+                                'file_path'  => $file_path,
+                                'img_base64' => $image_base64
+                            ]
+                        ]
+                    );
                 }
 
-                unset($image_binary, $micro_sec, $file_name, $file_path, $save_result);
+                unset($image_base64, $image_binary, $micro_sec, $filename, $file_path, $save_result);
             }
 
             $response = [

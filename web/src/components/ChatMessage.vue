@@ -5,7 +5,7 @@ import {
   Copy,
   Eye,
   FileText,
-  LoaderCircle,
+  Send,
   Paperclip,
   Pencil,
   RotateCcw,
@@ -13,19 +13,21 @@ import {
   Trash2,
   X,
 } from 'lucide-vue-next';
+import sendingIcon from '../assets/images/sending.svg';
 import BeeLoader from './BeeLoader.vue';
 import FoldBlock from './FoldBlock.vue';
 import ToolEventsBlock from './ToolEventsBlock.vue';
 import {useMarkdown} from '../composables/useMarkdown';
-import {extractContentArtifacts, pickInlinePreviewArtifact} from '../utils/artifacts';
+import {extractContentArtifacts, extractContentLocalPaths, pickInlinePreviewArtifact} from '../utils/artifacts';
 import type {ChatFile, ChatImage, ChatMessage} from '../protocol/types';
 
 const props = defineProps<{
   labels: Record<string, string>;
   message: ChatMessage;
-  deletingMemory?: boolean;
   memoryDeleteDisabled?: boolean;
   showDebugInfo?: boolean;
+  serverIdentityOnly?: boolean;
+  copyOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -60,6 +62,43 @@ onUpdated(() => {
   });
 });
 
+// Keep attachment bytes for resending; derive image entries only for display.
+const attachmentImages = computed<ChatImage[]>(() => (
+    (props.message.attachments || [])
+        .filter((attachment) => Boolean(attachment.base64) && /^image\//i.test(attachment.type || ''))
+        .map((attachment) => ({
+          id: attachment.id,
+          name: attachment.name,
+          src: attachment.base64!.startsWith('data:')
+              ? attachment.base64!
+              : `data:${attachment.type};base64,${attachment.base64}`,
+          prompt: '',
+          time: props.message.time,
+        }))
+));
+
+const displayImages = computed<ChatImage[]>(() => {
+  const images = props.message.images || [];
+  const ids = new Set(images.map((image) => image.id));
+  return [...images, ...attachmentImages.value.filter((image) => !ids.has(image.id))];
+});
+
+const displayAttachments = computed(() => {
+  const imageIds = new Set(attachmentImages.value.map((image) => image.id));
+  return (props.message.attachments || []).filter((attachment) => !imageIds.has(attachment.id));
+});
+
+const MAX_VISIBLE_USER_FILES = 10;
+const filesExpanded = ref(false);
+const userFileEntries = computed(() => [
+  ...displayAttachments.value.map(attachment => ({
+    id: `attachment-${attachment.id}`, name: attachment.name,
+  })),
+  ...(props.message.files || []).map(file => ({id: `file-${file.id}`, name: file.name})),
+]);
+const visibleUserFiles = computed(() => filesExpanded.value
+    ? userFileEntries.value : userFileEntries.value.slice(0, MAX_VISIBLE_USER_FILES));
+
 const isMainProcessMessage = computed(() => (
     props.message.isSubTalk === 1 &&
     props.message.sender === 'AgentBee' &&
@@ -74,6 +113,12 @@ const hasAssistantOutput = computed(() => (
     Boolean(props.message.toolEvents?.length)
 ));
 
+const hasBottomDeletableContent = computed(() => (
+    props.message.isRemoteHistory === true &&
+    Boolean(props.message.memoryCreateId) &&
+    (Boolean(props.message.content?.trim()) || Boolean(props.message.think?.trim()))
+));
+
 const isWaitingForResponse = computed(() => (
     props.message.role === 'assistant' &&
     props.message.status === 'loading' &&
@@ -83,6 +128,7 @@ const isWaitingForResponse = computed(() => (
 const endedWithoutResponse = computed(() => (
     props.message.role === 'assistant' &&
     props.message.status !== 'loading' &&
+    !props.message.isRemoteHistory &&
     !hasAssistantOutput.value
 ));
 
@@ -123,6 +169,15 @@ const contentArtifacts = computed<ChatFile[]>(() => {
   return extractContentArtifacts({content: props.message.content || ''});
 });
 
+const localPathEntries = computed(() => props.message.role === 'assistant'
+    ? extractContentLocalPaths(props.message.content || '') : []);
+const copiedPath = ref('');
+async function copyLocalPath(path: string) {
+  await copyText(path);
+  copiedPath.value = path;
+  window.setTimeout(() => { if (copiedPath.value === path) copiedPath.value = ''; }, 1200);
+}
+
 const previewEntries = computed<ChatFile[]>(() => {
   const serverKeys = new Set(
       (props.message.files || []).map((file) => file.path || file.name),
@@ -144,15 +199,33 @@ const historyPreviewArtifact = computed<ChatFile | null>(() => {
 });
 
 const senderIdentity = computed(() => {
-  const senderName = props.message.senderName?.trim() || '';
+  if (!props.serverIdentityOnly && props.message.isSubTalk !== 1 && props.message.role === 'assistant') {
+    const messageId = props.message.messageId?.trim();
+    return '蜂小秘 - AgentBee' + (props.showDebugInfo && messageId ? ` [${messageId}]` : '');
+  }
+  // Human user bubbles use the localized role label, not transport sender metadata.
+  // Child-agent panels keep their separate server identity rules.
+  if (props.message.role === 'user' && !props.serverIdentityOnly) {
+    const messageId = props.message.messageId?.trim();
+    return props.labels.roleUser + (props.showDebugInfo && messageId ? ` [${messageId}]` : '');
+  }
+  // Child history has no streaming sender metadata: user records are the main agent.
+  if (props.serverIdentityOnly && props.message.isRemoteHistory && props.message.role === 'user') {
+    const messageId = props.message.messageId?.trim();
+    return '蜂小秘 - AgentBee' + (props.showDebugInfo && messageId ? ` [${messageId}]` : '');
+  }
+  const senderName = props.message.senderName?.trim() ||
+      (props.serverIdentityOnly ? props.message.sender?.trim() || '' : '');
   const senderRole = props.message.senderRole?.trim() || '';
   const messageId = props.message.messageId?.trim() || '';
 
   let identity = '';
-  if (senderName && senderRole) {
+  if (props.serverIdentityOnly) {
+    identity = senderName;
+  } else if (senderName && senderRole) {
     identity = `${senderName} - ${senderRole}`;
   } else {
-    identity = senderName || senderRole || roleName(props.message.role);
+    identity = senderName || senderRole || (props.serverIdentityOnly ? '' : roleName(props.message.role));
   }
 
   if (props.showDebugInfo && messageId) {
@@ -173,7 +246,7 @@ function roleName(role: ChatMessage['role']) {
 }
 
 async function copyMessage() {
-  await copyText(props.message.content || '');
+await copyText((props.message.content || '').trim());
   copied.value = true;
   window.setTimeout(() => {
     copied.value = false;
@@ -187,8 +260,8 @@ async function copyMarkdownBlock(event: MouseEvent) {
 
   const block = button.closest<HTMLElement>('.markdown-code-block');
   const code = block?.querySelector<HTMLElement>('pre code') || block?.querySelector<HTMLElement>('pre');
-  const text = code?.textContent || '';
-  if (!text.trim()) return;
+const text = (code?.textContent || '').trim();
+  if (!text) return;
 
   await copyText(text);
   const copyLabel = button.dataset.copyLabel || props.labels.copyMessage;
@@ -278,7 +351,7 @@ function previewImage(image: ChatImage) {
   const mimeType = image.src.slice(5, image.src.indexOf(';')) || 'image/png';
   emit('previewFile', {
     id: image.id,
-    name: `image-${image.id}.${extensionForMime(mimeType)}`,
+    name: image.name || `image-${image.id}.${extensionForMime(mimeType)}`,
     mimeType,
     content: image.src,
     encoding: 'text',
@@ -332,7 +405,7 @@ function renderMarkdownBlocks(markdown: string) {
     button.setAttribute('aria-label', props.labels.copyMessage);
     button.dataset.copyLabel = props.labels.copyMessage;
     button.dataset.copiedLabel = props.labels.copied;
-    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+button.innerHTML = '<svg class="copy-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m20 6-11 11-5-5"></path></svg>';
 
     pre.replaceWith(wrapper);
     wrapper.appendChild(button);
@@ -412,53 +485,80 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
     </div>
     <template v-else>
       <div class="meta">
-        <span class="sender-identity">{{ senderIdentity }}</span> <span class="meta-separator">·</span>
-        <span>{{ message.time }}</span>
+        <span class="sender-identity">{{ senderIdentity }}</span> <span v-if="message.time" class="meta-separator">·</span>
+        <span v-if="message.time">{{ message.time }}</span>
       </div>
       <div class="bubble">
         <FoldBlock
-            v-if="message.think"
+            v-if="message.think?.trim()"
             class-name="think-card"
             :expand-label="labels.expand"
             :collapse-label="labels.collapse"
             :title="message.status === 'loading' ? labels.thinking : labels.thinkingProcess"
             :text="message.think"
+            :markdown="true"
         />
 
         <ToolEventsBlock
             v-if="message.toolEvents?.length"
             :events="message.toolEvents"
+:content-create-id="hasBottomDeletableContent ? message.memoryCreateId : undefined"
+            :allow-delete="message.isRemoteHistory === true"
+            :delete-disabled="memoryDeleteDisabled"
+            @delete-memory-message="emit('deleteMemoryMessage', $event)"
             :labels="labels"
         />
 
-        <div v-if="message.images?.length" class="message-images">
-          <figure v-for="image in message.images" :key="image.id" class="message-image">
+        <div v-if="displayImages.length" class="message-images">
+          <figure v-for="image in displayImages" :key="image.id" class="message-image">
             <button type="button" class="message-image-open" :title="labels.preview" @click="previewImage(image)">
-              <img :src="image.src" :alt="image.prompt || labels.imageAlt" loading="lazy" />
+              <img :src="image.src" :alt="(message.role === 'user' ? image.name : image.prompt) || labels.imageAlt" loading="lazy" decoding="async" />
             </button>
-            <figcaption v-if="image.prompt">{{ image.prompt }}</figcaption>
+            <figcaption v-if="image.prompt?.trim()">{{ image.prompt }}</figcaption>
           </figure>
         </div>
 
-        <div v-if="message.attachments?.length" class="message-attachments">
-        <span v-for="attachment in message.attachments" :key="attachment.id" class="message-attachment-chip">
+        <div v-if="message.role === 'user' && userFileEntries.length" class="message-user-files">
+          <span v-for="file in visibleUserFiles" :key="file.id" class="message-user-file">
+            <FileText :size="14" aria-hidden="true" />
+            <span>{{ file.name }}</span>
+          </span>
+          <button v-if="userFileEntries.length > MAX_VISIBLE_USER_FILES" type="button" class="message-files-toggle"
+              :aria-expanded="filesExpanded" @click="filesExpanded = !filesExpanded">
+            {{ filesExpanded ? labels.collapse : labels.viewAllFiles }}
+          </button>
+        </div>
+
+        <div v-if="message.role !== 'user' && displayAttachments.length" class="message-attachments">
+        <span v-for="attachment in displayAttachments" :key="attachment.id" class="message-attachment-chip">
           <Paperclip :size="13" aria-hidden="true" />
           <span class="attachment-name">{{ attachment.name }}</span>
           <span class="attachment-size">{{ formatSize(attachment.size) }}</span>
         </span>
         </div>
 
-        <div v-if="message.files?.length" class="message-files">
+        <div v-if="message.role !== 'user' && message.files?.length" class="message-files">
           <article v-for="file in message.files" :key="file.id" class="message-file-card">
             <FileText :size="16" aria-hidden="true" />
             <span class="message-file-copy">
-            <strong>{{ file.name }}</strong>
-            <small>{{ file.mimeType }}</small>
-          </span>
+              <strong>{{ file.name }}</strong>
+              <small>{{ file.mimeType }}</small>
+            </span>
             <button type="button" class="icon-button" :title="labels.preview" @click="emit('previewFile', file)">
               <Eye :size="15" aria-hidden="true" />
             </button>
           </article>
+        </div>
+
+        <div v-if="localPathEntries.length" class="message-artifacts">
+          <button v-for="file in localPathEntries" :key="file.id" type="button"
+              class="html-preview-entry" :title="file.path"
+              @click="copyLocalPath(file.path || '')">
+            <Check v-if="copiedPath === file.path" :size="15" aria-hidden="true" />
+            <Copy v-else :size="15" aria-hidden="true" />
+            <span>{{ copiedPath === file.path ? labels.copied : labels.copyLocalPath }}</span>
+            <span class="artifact-name">{{ file.name }}</span>
+          </button>
         </div>
 
         <div v-if="previewEntries.length" class="message-artifacts">
@@ -485,7 +585,7 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
         </div>
 
         <div
-            v-else-if="message.role === 'assistant'"
+            v-else-if="message.role === 'assistant' && message.content?.trim()"
             ref="markdownBody"
             class="markdown-body"
             @click="copyMarkdownBlock"
@@ -511,7 +611,7 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
             </button>
           </div>
         </div>
-        <div v-else class="markdown-body plain">{{ message.content }}</div>
+        <div v-else-if="message.role !== 'assistant' && message.content?.trim()" class="markdown-body plain">{{ message.content }}</div>
 
         <!-- 有内容又被中止的：内容照常渲染，末尾补一条说明（没内容的情况上面那条已经显示了）。 -->
         <div v-if="wasStopped && !endedWithoutResponse" class="message-stopped">
@@ -521,15 +621,18 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
 
       <div v-if="message.role === 'user'" class="user-message-actions">
         <button
-            v-if="!isEditing"
+            v-if="!copyOnly && !isEditing"
             type="button"
             class="message-action-button"
-            :title="labels.resendMessage"
+            :title="message.isRemoteHistory ? labels.resendHistoryTextOnly : labels.resendMessage"
+            :aria-label="message.isRemoteHistory ? labels.resendHistoryTextOnly : labels.resendMessage"
+            :disabled="message.isRemoteHistory && !message.content?.trim()"
             @click="resendMessage"
         >
           <RotateCcw :size="14" aria-hidden="true" />
         </button>
         <button
+v-if="message.content?.trim()"
             type="button"
             class="message-action-button"
             :title="copied ? labels.copied : labels.copyMessage"
@@ -539,7 +642,7 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
           <Copy v-else :size="14" aria-hidden="true" />
         </button>
         <button
-            v-if="!isEditing"
+            v-if="!copyOnly && !isEditing"
             type="button"
             class="message-action-button"
             :title="labels.editMessage"
@@ -548,21 +651,40 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
           <Pencil :size="14" aria-hidden="true" />
         </button>
         <button
-            v-if="message.memoryCreateId"
+            v-if="message.isRemoteHistory && message.memoryCreateId"
             type="button"
             class="message-action-button history-delete-button"
             :title="labels.deleteMemoryRecord"
-            :disabled="deletingMemory || memoryDeleteDisabled"
+            :disabled="memoryDeleteDisabled"
             @click="emit('deleteMemoryMessage', message.memoryCreateId)"
         >
-          <LoaderCircle v-if="deletingMemory" class="spin" :size="14" aria-hidden="true" />
-          <Trash2 v-else :size="14" aria-hidden="true" />
+          <Trash2 :size="14" aria-hidden="true" />
         </button>
+        <span
+          v-if="message.sendStatus === 'sending'"
+          class="user-send-status is-sending"
+          role="status"
+          aria-label="Sending"
+          title="Sending"
+        >
+          <img :src="sendingIcon" class="user-send-icon" width="48" height="6" alt="" aria-hidden="true" />
+        </span>
       </div>
     </template>
-    <div v-if="message.memoryCreateId && message.role !== 'user'" class="history-message-actions">
+<div v-if="message.role === 'assistant' || (message.memoryCreateId && message.role !== 'user')" class="history-message-actions">
+<button
+v-if="message.role === 'assistant' && message.content?.trim()"
+          type="button"
+          class="message-action-button"
+          :title="copied ? labels.copied : labels.copyMessage"
+          :aria-label="copied ? labels.copied : labels.copyMessage"
+          @click="copyMessage"
+      >
+        <Check v-if="copied" :size="14" aria-hidden="true" />
+        <Copy v-else :size="14" aria-hidden="true" />
+      </button>
       <button
-          v-if="historyPreviewArtifact"
+          v-if="!copyOnly && historyPreviewArtifact"
           type="button"
           class="message-action-button history-preview-button"
           :title="historyPreviewLabel()"
@@ -571,14 +693,14 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
         <Eye :size="14" aria-hidden="true" />
       </button>
       <button
+v-if="hasBottomDeletableContent && message.memoryCreateId"
           type="button"
           class="message-action-button history-delete-button"
           :title="labels.deleteMemoryRecord"
-          :disabled="deletingMemory || memoryDeleteDisabled"
+          :disabled="memoryDeleteDisabled"
           @click="emit('deleteMemoryMessage', message.memoryCreateId)"
       >
-        <LoaderCircle v-if="deletingMemory" class="spin" :size="14" aria-hidden="true" />
-        <Trash2 v-else :size="14" aria-hidden="true" />
+        <Trash2 :size="14" aria-hidden="true" />
       </button>
     </div>
   </article>

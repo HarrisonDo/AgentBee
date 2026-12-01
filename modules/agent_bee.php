@@ -20,7 +20,7 @@
 
 declare(strict_types = 1);
 
-const AGENT_VERSION = '2.1.0';
+const AGENT_VERSION = '2.3.0';
 const AGENT_NAME    = '蜂小秘 - AgentBee';
 
 const WORKER_USER  = 'User';
@@ -34,6 +34,21 @@ require __DIR__ . '/../Nervsys/NS.php';
 $root = dirname(__DIR__, 1);
 
 $ns = new Nervsys\NS($root, 'skills', App::MODE_MODULE);
+
+if (isset($_SERVER['argv'][2]) && '' !== $_SERVER['argv'][2]) {
+    $ns->IOData->src_input['name'] = trim($_SERVER['argv'][2]);
+}
+
+if (isset($_SERVER['argv'][3]) && is_numeric($_SERVER['argv'][3])) {
+    $port = (int)$_SERVER['argv'][3];
+
+    if (0 < $port && 65536 > $port) {
+        $ns->IOData->src_input['port'] = $port;
+    } else {
+        echo 'PORT ERROR! MUST between 1 and 65535.';
+        exit;
+    }
+}
 
 $ns->setDebugMode(false);
 $ns->go();

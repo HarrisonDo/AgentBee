@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import type {
   ChatAttachment,
   ChatMessage,
@@ -102,6 +102,7 @@ interface UseWebSocketAgentOptions {
 }
 
 export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
+  const streamReceivedTimes = new WeakMap<ServerMessage, string>();
   const wsUrl = ref(localStorage.getItem('agentbee.lastUrl') || 'ws://127.0.0.1:8686');
   const wsToken = ref(localStorage.getItem(WS_TOKEN_STORAGE_KEY) || '');
   const connected = ref(false);
@@ -128,6 +129,9 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
   let connectionRequested = false;
   let hiddenAt: number | null = null;
   let queuedTextSend: QueuedTextSend | null = null;
+  // listChatGroups has no response correlation ID: keep exactly one request in flight.
+  let groupsRequestSessionId = '';
+  let queuedGroupsSessionId = '';
 
   const canSend = computed(() => connected.value && socket.value?.readyState === WebSocket.OPEN);
   const hasPendingTurns = computed(() => pendingTurns.value.size > 0);
@@ -240,6 +244,8 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
       if (socket.value !== nextSocket) return;
       connected.value = false;
       connecting.value = false;
+      groupsRequestSessionId = '';
+      queuedGroupsSessionId = '';
       retryScheduled.value = false;
       const reason = event.reason ? `, reason: ${event.reason}` : '';
       finishAllPendingWithoutResponse();
@@ -384,22 +390,46 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     const messageId = makeId();
     // `/reset` 是指令不是聊天内容：照常发出去、照常等后端那句确认，
     // 但不给它在聊天区留一条「/reset」的用户气泡（顺带也不会拿它给会话起标题）。
-    if (text !== RESET_COMMAND) {
-      options.addMessage('user', text, {
+    const userMessage = text !== RESET_COMMAND
+      ? options.addMessage('user', text, {
         attachments: toChatAttachments(attachments),
         messageId,
-      });
-    }
+        sendStatus: 'sending',
+      })
+      : null;
     pendingTurns.value.set(messageId, { assistantId: null, sessionId: session.id });
     ensureAssistantMessage(messageId);
     startNoResponseTimer(messageId);
 
-    sendJson({
-      sessionId: session.id,
-      messageId,
-      createdAt: new Date().toISOString(),
-      ...createClientContentPayload(text, attachments),
-    });
+    const transport = socket.value;
+    const createdAt = new Date().toISOString();
+    const transmit = () => {
+      if (transport?.readyState !== WebSocket.OPEN) {
+        if (userMessage) userMessage.sendStatus = 'failed';
+        return;
+      }
+      try {
+        transport.send(`${JSON.stringify({
+          sessionId: session.id,
+          messageId,
+          createdAt,
+          ...createClientContentPayload(text, attachments),
+        })}\n`);
+        if (userMessage) userMessage.sendStatus = 'sent';
+      } catch {
+        if (userMessage) userMessage.sendStatus = 'failed';
+      }
+    };
+    // Local bubbles must paint before large attachment payloads are serialized.
+    // Hidden pages have no animation frames, so they use the immediate path.
+    if (document.visibilityState === 'visible' && typeof window.requestAnimationFrame === 'function') {
+      // Flush Vue's local user/assistant bubbles before scheduling the paint.
+      nextTick(() => {
+        window.requestAnimationFrame(() => window.setTimeout(transmit, 0));
+      });
+    } else {
+      transmit();
+    }
     return true;
   }
 
@@ -478,6 +508,10 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
 
     // 后端把 `/abort` 当作指令前缀处理（`go.php` 里 `'/abort' === $data['type']`），
     // 不会反射成 `process_abort`；服务端「已停止生成」的回执仍然是 `type: 'abort'`。
+    console.info('[abort-debug] send', {
+      sessionId: session.id, messageId: targetMessageId,
+      userIds: session.messages.filter(message => message.role === 'user').map(message => message.id),
+    });
     sendJson({ type: '/abort', sessionId: session.id, messageId: targetMessageId || makeId() });
 
     // 不在本地收尾，也不写 "Stop request sent." 日志：
@@ -518,7 +552,7 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
    * `$this->message->$type_method($socket_id, $data['content'], $data['sessionId'] ?? '')`——
    * `sessionId` 只从**顶层**读，再作为第三个参数进 `process_*`。
    * 所以：**`sessionId` 一律放顶层，`content` 里只放 act 自己的参数**
-   * （`session_name` / `create_ids` / `length` / `create_id` …）。
+   * （`session_name` / `length` / `create_id` …）。
    * 目前只有 `process_memory` 真正用它（read 的会话过滤、renameSession / deleteSession 的目标会话）；
    * 其余 `process_*` 是两参数签名，多传一个会被 PHP 忽略。
    */
@@ -528,20 +562,41 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     return options.activeSession()?.id || '';
   }
 
-  function readMemory(length: number, createId = 0) {
+  function listChatGroups(targetSessionId?: string): boolean {
+    const sessionId = currentSessionId(targetSessionId);
+    if (!canSend.value || !sessionId) return false;
+    if (groupsRequestSessionId) {
+      queuedGroupsSessionId = sessionId;
+      return true;
+    }
+    groupsRequestSessionId = sessionId;
+    sendJson({ type: 'memory', sessionId, content: { act: 'listChatGroups' } });
+    return true;
+  }
+
+  /** Shared history request: main window by default; child windows supply their target. */
+  function readMemory(
+    length = 10,
+    createId = 0,
+    target: { sessionId?: string; window_type?: 0 | 1; worker_name?: string } = {},
+  ) {
     if (!canSend.value) {
       options.addMessage('error', 'Not connected, memory history was not loaded.');
       return false;
     }
-    // 顶层 sessionId 会作为第三个参数进 `process_memory`，read 分支再把它传给
-    // `Memory::read(..., $session_id, ...)`——那里对 `daily`/`misc` 只在非空时才加
-    // `where session_id`。**漏掉这个字段后端就返回全局历史**，
-    // 表现就是「新建会话还能看到旧会话的记录」。
+    const sessionId = currentSessionId(target.sessionId);
+    if (!sessionId) return false;
+    const windowType = target.window_type ?? 0;
+    // Default to the main worker only for the main window; child callers supply the list value.
+    const workerName = (target.worker_name ?? (windowType === 0 ? 'AgentBee' : '')).trim();
+    if (!workerName) return false;
     sendJson({
       type: 'memory',
-      sessionId: currentSessionId(),
+      sessionId,
       content: {
         act: 'read',
+        window_type: windowType,
+        worker_name: workerName,
         length: Math.max(1, Math.floor(length)),
         create_id: Math.max(0, Math.floor(createId)),
       },
@@ -601,19 +656,28 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     return sendSessionAct('renameSession', id, { session_name: name });
   }
 
-  function deleteMemory(createIds: number[]) {
+  function deleteChatGroup(sessionId: string, workerName: string): boolean {
+    if (!canSend.value || !sessionId.trim() || !workerName.trim()) return false;
+    sendJson({
+      type: 'memory',
+      sessionId,
+      content: { act: 'deleteChatGroup', worker_name: workerName },
+    });
+    return true;
+  }
+
+  function deleteMemory(createId: number) {
     if (!canSend.value) {
       options.addMessage('error', 'Not connected, memory history was not deleted.');
       return false;
     }
-    const ids = Array.from(new Set(createIds.filter((id) => Number.isSafeInteger(id) && id > 0)));
-    if (!ids.length) return false;
+    if (!Number.isSafeInteger(createId) || createId <= 0) return false;
     sendJson({
       type: 'memory',
       // 后端的 delete 分支不按会话过滤（`create_id` 是主键），但会话相关请求一律带上顶层
       // sessionId，保持和 read / renameSession / deleteSession 一致。
       sessionId: currentSessionId(),
-      content: { act: 'delete', create_ids: ids },
+      content: { act: 'delete', create_id: createId },
     });
     return true;
   }
@@ -672,6 +736,15 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
 
   function handleServerMessage(raw: string) {
     const parsed = parseServerMessage(raw);
+    if (raw.includes('"delete"') && raw.includes('"memory"')) {
+      console.info('[memory-delete-debug] parsed', {
+        parsedAs: typeof parsed,
+        type: typeof parsed === 'object' ? parsed.type : undefined,
+        act: typeof parsed === 'object' ? parsed.act : undefined,
+        createId: typeof parsed === 'object' ? parsed.create_id : undefined,
+        frameLines: raw.trim().split(/\r?\n/).length,
+      });
+    }
     if (typeof parsed === 'string') {
       // 在收包时绑定唯一在途轮次，不能等缓冲刷新时再猜归属。
       if (pendingTurns.value.size !== 1) return;
@@ -697,8 +770,17 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
       options.onSystemMessage?.(act, content, msg);
       return;
     }
-    if (type === 'memory') {
+    if (type === 'memory' || (!type && msg.act === 'listChatGroups')) {
       const { act } = unwrapActContent(msg);
+      if (act === 'listChatGroups') {
+        const sessionId = msg.sessionId || msg.session_id || groupsRequestSessionId;
+        groupsRequestSessionId = '';
+        if (sessionId) options.onMemoryMessage?.(act, { ...msg, sessionId });
+        const queued = queuedGroupsSessionId;
+        queuedGroupsSessionId = '';
+        if (queued) listChatGroups(queued);
+        return;
+      }
       options.onMemoryMessage?.(act, msg);
       return;
     }
@@ -745,7 +827,38 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
       if (!messageId || (!pendingTurns.value.has(messageId) && !turnSessionIds.has(messageId))) return;
     }
 
-    if (['content', 'assistant', 'message'].includes(type)) {
+    streamReceivedTimes.set(msg, nowTime());
+    // 主进程发给专家的内容是子窗口的输入，不属于 assistant 回复流。
+    if (msg.isSubTalk === 1 && msg.sender === 'AgentBee' && ['content', 'assistant', 'message'].includes(type)) {
+      const text = normalizePayload(msg);
+      const turn = resolveTurnSession(messageId);
+      if (!turn.session || !turn.messageId || !text) return;
+      let input = turn.session.messages.find((message) => (
+        message.role === 'user' &&
+        message.messageId === turn.messageId &&
+        message.isSubTalk === 1 &&
+        message.WindowName === msg.WindowName
+      ));
+      if (!input) {
+        input = {
+          id: makeId(),
+          role: 'user',
+          messageId: turn.messageId,
+          content: '',
+          status: 'done',
+          time: nowTime(),
+          isSubTalk: 1,
+        };
+        turn.session.messages.push(input);
+      }
+      applySenderMeta(input, msg);
+      input.content += text;
+      options.touchSession(turn.session);
+      options.scheduleCreateSession();
+      return;
+    }
+
+if (['content', 'assistant', 'message'].includes(type)) {
       queueAssistantContent(messageId, normalizePayload(msg), msg);
       // `/reset` 由后端以 need_llm=false 的 message 事件答复，后面不会再有 end，
       // 这里主动收尾，否则该轮会一直停在加载态。
@@ -781,7 +894,10 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     if (!text) return;
     const pending = getPendingStreamUpdate(messageId);
     pending.content += text;
-    if (msg) pending.message = msg;
+    if (msg) {
+      ensureAssistantMessage(messageId, msg);
+      pending.message = msg;
+    }
     scheduleStreamFlush();
   }
 
@@ -789,7 +905,10 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     if (!text) return;
     const pending = getPendingStreamUpdate(messageId);
     pending.think += text;
-    if (msg) pending.message = msg;
+    if (msg) {
+      ensureAssistantMessage(messageId, msg);
+      pending.message = msg;
+    }
     scheduleStreamFlush();
   }
 
@@ -855,7 +974,8 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     ));
 
     if (!assistant) {
-      assistant = {
+      // Mutations in this first call must go through Vue's reactive proxy too.
+      assistant = reactive<ChatMessage>({
         id: makeId(),
         role: 'assistant',
         messageId: resolvedMessageId,
@@ -863,12 +983,15 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
         think: '',
         toolEvents: [],
         status: 'loading',
-        time: nowTime(),
+        time: msg ? (streamReceivedTimes.get(msg) || nowTime()) : '',
         isSubTalk: isSubTalk ? 1 : 0,
-      };
+      });
       session.messages.push(assistant);
     }
 
+    if (msg && !assistant.time && !assistant.isRemoteHistory) {
+      assistant.time = streamReceivedTimes.get(msg) || nowTime();
+    }
     turnSessionIds.set(resolvedMessageId, session.id);
     pendingTurns.value.set(resolvedMessageId, { assistantId: assistant.id, sessionId: session.id });
     return { session, assistant, messageId: resolvedMessageId };
@@ -987,6 +1110,10 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
       : options.activeSession()?.id === sessionId ? options.activeSession() : null;
     if (!session) return;
 
+    console.info('[abort-debug] receipt', {
+      sessionId: session.id, messageId: msg.messageId,
+      userIds: session.messages.filter(message => message.role === 'user').map(message => message.id),
+    });
     const stopRequest = getActiveStopRequest(session.id);
     const messageId = (msg.messageId || '').trim();
     let assistant = stopRequest
@@ -1025,6 +1152,9 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
 
     if (assistant.status !== 'loading' && !stopRequest) return;
 
+    // Flush already received text before marking stopped; a delayed flush must not
+    // change this reply back to loading after the abort receipt.
+    if (assistant.messageId) flushPendingStreamUpdates(assistant.messageId);
     assistant.status = 'stopped';
     const statusMessage = extractAbortMessage(msg);
     if (statusMessage) assistant.statusMessage = statusMessage;
@@ -1345,6 +1475,7 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     connectionError,
     connectionState,
     disconnect,
+    deleteChatGroup,
     deleteMemory,
     deleteSession,
     autoConnectPaused,
@@ -1352,6 +1483,7 @@ export function useWebSocketAgent(options: UseWebSocketAgentOptions) {
     reconnect,
     resumeConnection,
     readMemory,
+    listChatGroups,
     listSessions,
     renameSession,
     resendEditedText,

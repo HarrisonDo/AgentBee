@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import type { ChatMessage, ChatSession, MessageRole, RemoteSession } from '../protocol/types';
 
 const STORAGE_KEY = 'agentbee.sessions.v3';
@@ -165,14 +165,14 @@ export function useSessions(options: UseSessionsOptions = {}) {
 
         const pruned = pruneSessions(snapshot);
         if (pruned === snapshot) {
-          console.warn('BeeWeb local chat history is too large to save even after pruning.');
+          console.warn('AgentBee local chat history is too large to save even after pruning.');
           return;
         }
         snapshot = pruned;
       }
     }
 
-    console.warn('BeeWeb local chat history save reached the pruning retry limit.');
+    console.warn('AgentBee local chat history save reached the pruning retry limit.');
   }
 
   function scheduleCreateSession() {
@@ -222,19 +222,20 @@ export function useSessions(options: UseSessionsOptions = {}) {
       if (!sessions.value.length) createSession();
     }
     const session = activeSession.value;
-    const message: ChatMessage = {
+    // Return the same reactive message that callers mutate after async sends.
+    const message = reactive<ChatMessage>({
       id: makeId(),
       role,
       content: content || '',
       time: nowTime(),
       ...extra,
-    };
+    });
     session.messages.push(message);
     // 已经有内容了，就不该再被当作「空占位」清掉。
     if (session.keepEmpty) delete session.keepEmpty;
     applyFirstMessageTitle(session, message, resolveDefaultTitle());
     touchSession(session);
-    registerSession();
+    scheduleCreateSession();
     return message;
   }
 
@@ -508,11 +509,9 @@ export function makeId(): string {
 }
 
 export function nowTime(): string {
-  return new Date().toLocaleTimeString('zh-CN', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 }
 
 /** 会话标题 = 第一条用户消息的前 8 个字。 */

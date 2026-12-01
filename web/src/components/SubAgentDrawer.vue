@@ -24,10 +24,17 @@ const props = defineProps<{
   open: boolean;
   selectedAgentName: string | null;
   showDebugInfo: boolean;
+  memoryDeleteDisabled?: boolean;
+  loading?: boolean;
+  historyError?: string;
+  hasMore?: boolean;
 }>();
 
 const emit = defineEmits<{
   close: [];
+  deleteMemoryMessage: [createId: number];
+  loadOlder: [];
+  retryHistory: [];
   deleteSubAgent: [agentName: string];
   previewFile: [file: ChatFile];
   resendUserMessage: [messageId: string];
@@ -118,8 +125,16 @@ onBeforeUnmount(() => {
           :agent="selectedAgent"
           :labels="labels"
           :messages="messages"
+          :memory-delete-disabled="memoryDeleteDisabled"
+          @delete-memory-message="emit('deleteMemoryMessage', $event)"
+          :loading="loading"
+          :history-error="historyError"
+          :has-more="hasMore"
+          @load-older="emit('loadOlder')"
+          @retry-history="emit('retryHistory')"
           :show-debug-info="showDebugInfo"
           @close="emit('close')"
+          @delete-sub-agent="emit('deleteSubAgent', $event)"
           @preview-file="onPreviewFile"
           @resend-user-message="onResendUserMessage"
           @update-user-message="onUpdateUserMessage"

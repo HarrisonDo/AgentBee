@@ -21,15 +21,13 @@
 namespace modules\agent_openai\lib;
 
 use modules\agent_core\core;
-use modules\agent_core\lib\context;
 use Nervsys\Core\Factory;
 use Nervsys\Core\Lib\Error;
 use Nervsys\Ext\libOpenAI;
 
 class processor extends Factory
 {
-    public core    $core;
-    public context $context;
+    public core $core;
 
     public array $option_map = [
         'completions' => [
@@ -98,8 +96,7 @@ class processor extends Factory
      */
     public function __construct()
     {
-        $this->core    = core::new();
-        $this->context = context::new();
+        $this->core = core::new();
     }
 
     /**
@@ -154,20 +151,20 @@ class processor extends Factory
     {
         $stream_handler = function (string $key, array $data, bool $finished) use ($metadata): void
         {
-            $this->context->api_object->streamHandler($key, $data, $finished, $metadata);
+            $this->core->context->api_object->streamHandler($key, $data, $finished, $metadata);
             unset($key, $data, $finished);
         };
 
         try {
-            $api_type = $this->core->utils->agent_config['agent_llm']['api_type'];
+            $api_type = $this->core->utils->config->agent_config['agent_llm']['api_type'];
             $libOpenAI->setEndMarker('responses' === $api_type ? 'response.completed' : '[DONE]');
             $libOpenAI->setModelParams($this->getParams($libOpenAI->getModelParams(), $api_type));
 
             $libOpenAI->$api_type(
                 $history,
                 $system,
-                $this->core->utils->agent_config['agent_llm']['model_id'],
-                $this->context->api_object->options,
+                $this->core->utils->config->agent_config['agent_llm']['model_id'],
+                $this->core->context->api_object->options,
                 $stream_handler
             );
         } catch (\Throwable $throwable) {

@@ -36,16 +36,13 @@ class utils extends Factory
 
     public App       $app;
     public OSMgr     $OSMgr;
+    public config    $config;
     public ProcMgr   $procMgr;
     public libFileIO $libFileIO;
-    public config    $config;
 
     public int $main_idx   = 0;
     public int $proc_idx   = 10;
     public int $worker_idx = 1000;
-
-    public array  $agent_config;
-    public string $pid_file_path;
 
     public array $wait_until      = [];
     public array $wait_status     = [];
@@ -62,19 +59,24 @@ class utils extends Factory
     {
         $this->app       = App::new();
         $this->OSMgr     = OSMgr::new();
+        $this->config    = config::new();
         $this->procMgr   = ProcMgr::new('socket');
         $this->libFileIO = libFileIO::new();
-        $this->config    = config::new();
 
-        $this->agent_config  = $this->config->get();
-        $this->pid_file_path = $this->config->config_dir . DIRECTORY_SEPARATOR . 'proc' . DIRECTORY_SEPARATOR;
+        $this->config->get();
+    }
 
-        if (!is_dir($this->pid_file_path)) {
-            try {
-                mkdir($this->pid_file_path, 777, true);
-            } catch (\Throwable) {
-            }
-        }
+    /**
+     * @return string
+     * @throws \Random\RandomException
+     */
+    public function UUIDv4(): string
+    {
+        $data    = random_bytes(16);
+        $data[6] = chr((ord($data[6]) & 0x0f) | 0x40);
+        $data[8] = chr((ord($data[8]) & 0x3f) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
     }
 
     /**
@@ -112,7 +114,7 @@ class utils extends Factory
      */
     public function savePid(int $pid): void
     {
-        fclose(fopen($this->pid_file_path . $pid, 'w'));
+        fclose(fopen($this->config->proc_path . DIRECTORY_SEPARATOR . $pid, 'w'));
         unset($pid);
     }
 
@@ -123,11 +125,13 @@ class utils extends Factory
      */
     public function removePid(int $pid): void
     {
-        if (is_file($this->pid_file_path . $pid)) {
-            unlink($this->pid_file_path . $pid);
+        $pid_file = $this->config->proc_path . DIRECTORY_SEPARATOR . $pid;
+
+        if (is_file($pid_file)) {
+            unlink($pid_file);
         }
 
-        unset($pid);
+        unset($pid, $pid_file);
     }
 
     /**
@@ -137,7 +141,7 @@ class utils extends Factory
      */
     public function cleanPids(bool $kill_pid): void
     {
-        $pid_files = $this->libFileIO->getDirContents($this->pid_file_path);
+        $pid_files = $this->libFileIO->getDirContents($this->config->proc_path);
 
         if ($kill_pid) {
             foreach ($pid_files as $file) {
@@ -278,9 +282,9 @@ class utils extends Factory
      */
     public function securePath(string $input_path): string
     {
-        $sandbox_mode = $this->agent_config['sandbox_mode'] ?? true;
+        $sandbox_mode = $this->config->agent_config['sandbox_mode'] ?? true;
         $input_path   = strtr($input_path, ['\\' => DIRECTORY_SEPARATOR, '/' => DIRECTORY_SEPARATOR]);
-        $work_path    = rtrim($this->agent_config['workspace_path'], '\\/');
+        $work_path    = rtrim($this->config->agent_config['workspace_path'], '\\/');
         $work_path    = strtr($work_path, ['\\' => DIRECTORY_SEPARATOR, '/' => DIRECTORY_SEPARATOR]);
 
         if ($sandbox_mode) {
@@ -395,7 +399,7 @@ class utils extends Factory
             if (
                 isset($json_data['config'])
                 && '' !== $json_data['config']
-                && !is_file($this->config->config_dir . DIRECTORY_SEPARATOR . $json_data['config'])
+                && !is_file($this->config->config_path . DIRECTORY_SEPARATOR . $json_data['config'])
             ) {
                 continue;
             }
@@ -494,6 +498,7 @@ class utils extends Factory
      * @param string $message_id
      *
      * @return array
+     * @throws \Random\RandomException
      */
     public function getMarker(
         string $sender,
@@ -506,7 +511,7 @@ class utils extends Factory
     ): array
     {
         if ('' === $message_id) {
-            $message_id = hash('md5', uniqid(microtime(), true));
+            $message_id = $this->UUIDv4();
         }
 
         $marker = [
@@ -639,8 +644,8 @@ class utils extends Factory
     {
         $prompts   = [];
         $php_path  = $this->OSMgr->getPhpPath();
-        $work_url  = $this->agent_config['workspace_url'] ?? '';
-        $work_path = $this->agent_config['workspace_path'] ?? App::new()->root_path . DIRECTORY_SEPARATOR . 'workspace';
+        $work_url  = $this->config->agent_config['workspace_url'] ?? '';
+        $work_path = $this->config->agent_config['workspace_path'] ?? App::new()->root_path . DIRECTORY_SEPARATOR . 'workspace';
 
         $prompts[] = '## 身份';
         $prompts[] = '你是 **' . AGENT_NAME . '**，人类助理。';
@@ -708,7 +713,7 @@ class utils extends Factory
 
         $prompts[] = '';
         $prompts[] = '## 执行安全';
-        if ($this->agent_config['sandbox_mode']) {
+        if ($this->config->agent_config['sandbox_mode']) {
             $prompts[] = '- 沙箱开启：文件操作仅限工作区`' . $work_path . '`，禁止`../`或符号链接逃逸。';
         } else {
             $prompts[] = '- 沙箱关闭：优先使用工作区目录或绝对路径；禁止借`../`或符号链接访问系统关键目录。';
@@ -750,7 +755,7 @@ class utils extends Factory
     public function getChildPrompt(string $worker_name, string $worker_role): string
     {
         $prompts   = [];
-        $work_path = $this->agent_config['workspace_path'];
+        $work_path = $this->config->agent_config['workspace_path'];
 
         $prompts[] = '## 身份';
         $prompts[] = '你是 **' . $worker_name . '**，' . $worker_role . '。';
@@ -783,7 +788,7 @@ class utils extends Factory
 
         $prompts[] = '';
         $prompts[] = '## 安全';
-        if ($this->agent_config['sandbox_mode']) {
+        if ($this->config->agent_config['sandbox_mode']) {
             $prompts[] = '- 沙箱开启：文件操作仅限工作区`' . $work_path . '`，禁止`../`或符号链接逃逸。';
         } else {
             $prompts[] = '- 沙箱关闭：优先使用绝对路径和工作区；禁止借`../`或符号链接访问系统关键目录。';
@@ -845,13 +850,14 @@ class utils extends Factory
         $header = bin2hex(substr($binary, 0, 12));
 
         $magics = [
-            'ffd8ff'           => 'jpeg',   // JPEG
-            '52494646'         => 'webp',   // WebP (RIFF container)
-            '4949'             => 'tiff',   // TIFF (little-endian)
-            '4d4d'             => 'tiff',   // TIFF (big-endian)
-            '89504e470d0a1a0a' => 'png',    // PNG
-            '424d'             => 'bmp',    // BMP
-            '47494638'         => 'gif',    // GIF
+            'ffd8ff'           => 'jpeg',
+            '49492a00'         => 'tiff',
+            '4d4d002a'         => 'tiff',
+            '49492b0008000000' => 'tiff',
+            '4d4d002b00080000' => 'tiff',
+            '89504e470d0a1a0a' => 'png',
+            '474946383761'     => 'gif',
+            '474946383961'     => 'gif',
         ];
 
         foreach ($magics as $magic => $type) {
@@ -859,6 +865,19 @@ class utils extends Factory
                 $result = $type;
                 break;
             }
+        }
+
+        if (str_starts_with($binary, 'RIFF') && 'WEBP' === substr($binary, 8, 4)) {
+            $result = 'webp';
+        } elseif (26 <= strlen($binary) && str_starts_with($binary, 'BM') && "\0\0\0\0" === substr($binary, 6, 4)) {
+            $dib_size     = unpack('V', substr($binary, 14, 4))[1];
+            $pixel_offset = unpack('V', substr($binary, 10, 4))[1];
+
+            if (in_array($dib_size, [12, 16, 40, 52, 56, 64, 108, 124], true) && $pixel_offset >= 14 + $dib_size) {
+                $result = 'bmp';
+            }
+
+            unset($dib_size, $pixel_offset);
         }
 
         unset($binary, $header, $magics, $magic, $type);
@@ -886,7 +905,7 @@ class utils extends Factory
             return;
         }
 
-        $this->wait_until[$session_id] = time() + ($this->agent_config['agent_llm']['wait_timeout'] ?? 600);
+        $this->wait_until[$session_id] = time() + ($this->config->agent_config['agent_llm']['wait_timeout'] ?? 600);
 
         if (($this->wait_status[$session_id] & $status) !== $status) {
             switch ($status) {
@@ -927,7 +946,7 @@ class utils extends Factory
      */
     public function debug(string $title, string $content, string $level = 'trace'): void
     {
-        $debug_level = strtolower($this->agent_config['agent_debug']);
+        $debug_level = strtolower($this->config->agent_config['agent_debug']);
 
         if ('none' === $debug_level) {
             return;

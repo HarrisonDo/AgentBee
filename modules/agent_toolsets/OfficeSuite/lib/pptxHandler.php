@@ -110,7 +110,7 @@ class pptxHandler extends Factory
         }
 
         // Create temp directory for extracted images
-        $temp_dir = $this->utils->agent_config['workspace_path'] . '/OfficeTemp/pptx_read_' . uniqid('', true);
+        $temp_dir = $this->utils->config->agent_config['workspace_path'] . '/OfficeTemp/pptx_read_' . uniqid('', true);
         if (!mkdir($temp_dir, 0755, true)) {
             $zip->close();
             return ['error' => 'Cannot create temporary directory for images'];
@@ -220,8 +220,8 @@ class pptxHandler extends Factory
                         if (!in_array($ext, $allowed, true)) {
                             $ext = 'png';
                         }
-                        $image_file_name = 'img_' . uniqid() . '.' . $ext;
-                        $image_full_path = $temp_dir . '/' . $image_file_name;
+                        $image_filename = 'img_' . uniqid() . '.' . $ext;
+                        $image_full_path = $temp_dir . '/' . $image_filename;
                         file_put_contents($image_full_path, $image_data);
 
                         // Get dimensions
