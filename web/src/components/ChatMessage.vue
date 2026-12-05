@@ -113,10 +113,19 @@ const hasAssistantOutput = computed(() => (
     Boolean(props.message.toolEvents?.length)
 ));
 
-const hasBottomDeletableContent = computed(() => (
+const isToolOnlyMessage = computed(() => (
+    Boolean(props.message.toolEvents?.length) &&
+    !props.message.content?.trim() &&
+    !props.message.think?.trim() &&
+    !props.message.images?.length &&
+    !props.message.files?.length &&
+    !props.message.attachments?.length
+));
+
+const canDeleteHistoryMessage = computed(() => (
     props.message.isRemoteHistory === true &&
     Boolean(props.message.memoryCreateId) &&
-    (Boolean(props.message.content?.trim()) || Boolean(props.message.think?.trim()))
+    !isToolOnlyMessage.value
 ));
 
 const isWaitingForResponse = computed(() => (
@@ -502,7 +511,7 @@ function splitStreamingMarkdown(markdown: string): { stable: string; tail: strin
         <ToolEventsBlock
             v-if="message.toolEvents?.length"
             :events="message.toolEvents"
-:content-create-id="hasBottomDeletableContent ? message.memoryCreateId : undefined"
+:content-create-id="canDeleteHistoryMessage ? message.memoryCreateId : undefined"
             :allow-delete="message.isRemoteHistory === true"
             :delete-disabled="memoryDeleteDisabled"
             @delete-memory-message="emit('deleteMemoryMessage', $event)"
@@ -651,7 +660,7 @@ v-if="message.content?.trim()"
           <Pencil :size="14" aria-hidden="true" />
         </button>
         <button
-            v-if="message.isRemoteHistory && message.memoryCreateId"
+            v-if="canDeleteHistoryMessage && message.memoryCreateId"
             type="button"
             class="message-action-button history-delete-button"
             :title="labels.deleteMemoryRecord"
@@ -693,7 +702,7 @@ v-if="message.role === 'assistant' && message.content?.trim()"
         <Eye :size="14" aria-hidden="true" />
       </button>
       <button
-v-if="hasBottomDeletableContent && message.memoryCreateId"
+v-if="canDeleteHistoryMessage && message.memoryCreateId"
           type="button"
           class="message-action-button history-delete-button"
           :title="labels.deleteMemoryRecord"
