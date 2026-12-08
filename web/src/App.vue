@@ -40,6 +40,7 @@ import { normalizeServerError } from './protocol/normalizers';
 import { decodeMemoryData } from './protocol/memoryData';
 import { matchesHistoryIdentity, remainingLiveOutput } from './utils/historyIdentity';
 import { mergeToolOnlyMessages } from './utils/mergeToolOnlyMessages';
+import { unmatchedBlockPlacement, historyPrecedesBlock } from './utils/historyPlacement';
 import { extractMessageArtifacts, isAutoOpenCandidate } from './utils/artifacts';
 import { isBrowserLoadableUrl, resolveFileUrl } from './utils/fileUrl';
 import type {
@@ -178,7 +179,8 @@ const previewFile = ref<ChatFile | null>(null);
 const subAgentPaneWidth = ref(readSubAgentPaneWidth());
 const isSubAgentResizing = ref(false);
 const visibleMessageCount = ref(20);
-let historyRestoreHeight: number | null = null;
+type ChatScrollAnchor = { element: HTMLElement; offset: number };
+let chatScrollAnchor: ChatScrollAnchor | null = null;
 let restoringHistoryScroll = false;
 const appVersion = __APP_VERSION__;
 
@@ -423,6 +425,7 @@ watch(() => localMainMessages.value.map(message => [message.id, message.content?
   maybeScrollAfterUpdate();
 });
 watch(() => sessions.activeSessionId.value, () => {
+  chatScrollAnchor = null;
   shouldAutoScroll.value = true;
   hasNewChatContent.value = false;
 });
@@ -534,6 +537,7 @@ function scrollToBottom() {
   if (!chatContainer.value) return;
   chatContainer.value.scrollTop = chatContainer.value.scrollHeight;
   shouldAutoScroll.value = true;
+  chatScrollAnchor = null;
   hasNewChatContent.value = false;
   lastChatScrollTop = chatContainer.value.scrollTop;
   lastChatScrollHeight = chatContainer.value.scrollHeight;
@@ -553,7 +557,7 @@ function onScroll() {
   if (!el) return;
   // Layout changes (images/tools/composer) must not change the user's follow choice.
   const layoutChanged = el.scrollHeight !== lastChatScrollHeight || el.clientHeight !== lastChatClientHeight;
-  if (!layoutChanged && !restoringHistoryScroll) {
+  if (!layoutChanged && !restoringHistoryScroll && el.scrollTop !== lastChatScrollTop) {
     if (el.scrollTop < lastChatScrollTop) pauseChatFollowing();
     else if (el.scrollHeight - el.scrollTop - el.clientHeight < 8) {
       shouldAutoScroll.value = true;
@@ -563,7 +567,9 @@ function onScroll() {
   lastChatScrollTop = el.scrollTop;
   lastChatScrollHeight = el.scrollHeight;
   lastChatClientHeight = el.clientHeight;
-  if (restoringHistoryScroll || el.scrollTop >= 80) return;
+  if (restoringHistoryScroll) return;
+  captureChatScrollAnchor();
+  if (el.scrollTop >= 80) return;
 
   if (hasOlderMessages.value) {
     preserveHistoryScrollAfterUpdate();
@@ -574,21 +580,41 @@ function onScroll() {
   requestMemoryHistory();
 }
 
+function captureChatScrollAnchor() {
+  const container = chatContainer.value;
+  if (!container) { chatScrollAnchor = null; return; }
+  const top = container.getBoundingClientRect().top;
+  const element = Array.from(container.querySelectorAll<HTMLElement>('[data-chat-anchor]'))
+    .find(item => item.getBoundingClientRect().bottom > top);
+  chatScrollAnchor = element ? { element, offset: element.getBoundingClientRect().top - top } : null;
+}
+
+function restoreChatScrollAnchor() {
+  const container = chatContainer.value;
+  const anchor = chatScrollAnchor;
+  if (!container || !anchor || !container.contains(anchor.element)) return;
+  const delta = anchor.element.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset;
+  if (Math.abs(delta) > 0.5) container.scrollTop += delta;
+  // A programmatic correction must not be mistaken for scrolling toward the bottom.
+  lastChatScrollTop = container.scrollTop;
+  lastChatScrollHeight = container.scrollHeight;
+  lastChatClientHeight = container.clientHeight;
+}
+
 function preserveHistoryScrollAfterUpdate() {
   const element = chatContainer.value;
   if (!element || restoringHistoryScroll) return;
-  historyRestoreHeight = element.scrollHeight;
+  pauseChatFollowing();
+  captureChatScrollAnchor();
+  const sessionId = sessions.activeSessionId.value;
   restoringHistoryScroll = true;
+  // Vue has patched the DOM here, but the browser has not painted it yet.
   nextTick(() => {
-    window.requestAnimationFrame(() => {
-      const current = chatContainer.value;
-      if (current && historyRestoreHeight !== null) {
-        current.scrollTop += current.scrollHeight - historyRestoreHeight;
-      }
-      historyRestoreHeight = null;
-      restoringHistoryScroll = false;
-      fillShortHistoryViewport();
-    });
+    if (element === chatContainer.value && sessionId === sessions.activeSessionId.value) {
+      restoreChatScrollAnchor();
+    }
+    restoringHistoryScroll = false;
+    fillShortHistoryViewport();
   });
 }
 
@@ -1801,68 +1827,81 @@ function mergeLocalAndMemoryMessages(
   records: MemoryRecord[],
   onMatch?: (record: MemoryRecord, local: AgentChatMessage) => void,
 ): AgentChatMessage[] {
-// Persisted messages own rendering once their ID matches a live message.
-  // Callers supply records and live messages for the same session/window.
-  const persistedMessageIds = new Set(records.map(record => record.messageId).filter(Boolean));
-  localMessages = localMessages.filter(local => {
-    if (!local.messageId || !persistedMessageIds.has(local.messageId)) return true;
-    records.filter(record => record.messageId === local.messageId)
-      .forEach(record => onMatch?.(record, local));
-    return false;
+  // Match before removing anything: local positions are ordering anchors.
+  const matches = new Map<number, number[]>();
+  const owners = new Map<number, number>();
+  localMessages.forEach((local, localIndex) => {
+    const indices: number[] = [];
+    records.forEach((record, recordIndex) => {
+      if (owners.has(recordIndex)) return;
+      const sameIdentity = matchesHistoryIdentity(local, record);
+      const legacyMatch = (!local.messageId || !record.messageId)
+        && local.status !== 'loading' && Boolean(record.content.trim())
+        && getMessageSignature(local.role, local.content) === getMessageSignature(record.role, record.content);
+      if (!sameIdentity && !(legacyMatch && !indices.length)) return;
+      indices.push(recordIndex);
+      owners.set(recordIndex, localIndex);
+      onMatch?.(record, local);
+    });
+    if (indices.length) matches.set(localIndex, indices);
   });
-  const memoryToLocalIndex = new Map<number, number>();
-  let localSearchEnd = localMessages.length;
-
-  for (let memoryIndex = records.length - 1; memoryIndex >= 0; memoryIndex -= 1) {
-    const record = records[memoryIndex];
-    const signature = getMessageSignature(record.role, record.content);
-    let localIndex = localSearchEnd - 1;
-    while (
-      localIndex >= 0 &&
-      (Boolean(record.messageId && localMessages[localIndex].messageId) ||
-        !record.content.trim() ||
-        localMessages[localIndex].status === 'loading' ||
-        getMessageSignature(localMessages[localIndex].role, localMessages[localIndex].content) !== signature)
-    ) {
-      localIndex -= 1;
-    }
-    if (localIndex < 0) continue;
-    memoryToLocalIndex.set(memoryIndex, localIndex);
-    onMatch?.(record, localMessages[localIndex]);
-    localSearchEnd = localIndex;
-  }
 
   const messages: AgentChatMessage[] = [];
-  let nextLocalIndex = 0;
-  records.forEach((record, memoryIndex) => {
-    const matchedLocalIndex = memoryToLocalIndex.get(memoryIndex);
-    if (matchedLocalIndex === undefined) {
-      messages.push(memoryRecordToChatMessage(record));
+  let recordCursor = 0;
+  const emitHistoryThrough = (end: number) => {
+    while (recordCursor <= end) {
+      const index = recordCursor++;
+      const message = memoryRecordToChatMessage(records[index]);
+      const owner = owners.get(index);
+      const group = owner === undefined ? undefined : matches.get(owner);
+      // Retain the local Vue key when one local node becomes history.
+      if (owner !== undefined && group?.length === 1) {
+        message.id = localMessages[owner].id;
+      }
+      messages.push(message);
+    }
+  };
+
+  let unmatchedBlockEnd = 0;
+  localMessages.forEach((local, localIndex) => {
+    const indices = matches.get(localIndex);
+    if (indices) {
+      emitHistoryThrough(indices[indices.length - 1]);
+      if (local.role === 'assistant') {
+        // A saved tool step is not proof that the entire assistant turn is saved.
+        // Keep only output not covered by the snapshot, without mutating storage.
+        const remainder = remainingLiveOutput(local, indices.map(index => records[index]));
+        const hasRemainder = Boolean(remainder.content || remainder.think
+          || remainder.toolEvents?.length || remainder.images?.length || remainder.files?.length);
+        if (hasRemainder || local.status === 'loading') {
+          messages.push({ ...remainder, id: `${local.id}-live-tail`, isRemoteHistory: false });
+        }
+      }
       return;
     }
-
-    while (nextLocalIndex < matchedLocalIndex) {
-      messages.push(localMessages[nextLocalIndex]);
-      nextLocalIndex += 1;
+    // Place unmatched turns as indivisible blocks: stale cached turns belong
+    // before newer history, but history must not split a user/loading pair.
+    if (localIndex >= unmatchedBlockEnd) {
+      const block = unmatchedBlockPlacement(localMessages, localIndex, index => matches.has(index));
+      unmatchedBlockEnd = block.end;
+      // A saved user/tool step may already anchor this live turn. Keep its
+      // unanchored continuation adjacent rather than draining newer history.
+      const continuesAnchoredTurn = local.role !== 'user'
+        && localIndex > 0 && matches.has(localIndex - 1);
+      while (!continuesAnchoredTurn && recordCursor < records.length) {
+        const owner = owners.get(recordCursor);
+        if (owner !== undefined && owner > localIndex) break;
+        if (!historyPrecedesBlock(records[recordCursor].create_time, block)) break;
+        emitHistoryThrough(recordCursor);
+      }
     }
-    messages.push({
-      ...localMessages[matchedLocalIndex],
-      ...(record.payload || {}),
-      // Structured history owns its image/file lists; do not duplicate local attachments.
-      attachments: record.payload ? undefined : localMessages[matchedLocalIndex].attachments,
-      isRemoteHistory: true,
-      memoryCreateId: record.create_id,
-    });
-    nextLocalIndex = matchedLocalIndex + 1;
+    // Keep local insertion order, including the user question and its loading
+    // assistant. Do not sort them independently by client/server wall clocks.
+    messages.push(local);
   });
-
-  while (nextLocalIndex < localMessages.length) {
-    messages.push(localMessages[nextLocalIndex]);
-    nextLocalIndex += 1;
-  }
-return groupToolMessages(messages);
+  emitHistoryThrough(records.length - 1);
+  return groupToolMessages(messages);
 }
-
 // Accumulate consecutive tool-only records into the next assistant response.
 function groupToolMessages(messages: AgentChatMessage[]): AgentChatMessage[] {
   const grouped: AgentChatMessage[] = [];
@@ -1877,10 +1916,15 @@ function groupToolMessages(messages: AgentChatMessage[]): AgentChatMessage[] {
   };
 
   for (const message of messages) {
+    // Never fold a tool-only history record into an in-flight live assistant:
+    // their order is temporal and a later history refresh can otherwise move
+    // the streamed tail above/below the wrong turn.
+    if (pending?.status === 'loading' || message.status === 'loading') flush();
     const compatible = pending && isAssistantOrTool(message) &&
       Boolean(pending.isRemoteHistory) === Boolean(message.isRemoteHistory) &&
       pending.WindowName === message.WindowName &&
       pending.isSubTalk === message.isSubTalk &&
+      !(pending.messageId && message.messageId && pending.messageId !== message.messageId) &&
       (!pending.sender || !message.sender || pending.sender === message.sender);
     if (pending && !compatible) flush();
 
@@ -1960,9 +2004,12 @@ function reloadActiveSessionHistory() {
 }
 
 function handlePageHide(event: PageTransitionEvent) {
+  // Persist only unfinished stream checkpoints, never the local chat history.
+  // Keep the received prefix across reloads; subsequent events append by messageId.
+  agent.flushPendingStreamUpdates();
+  sessions.registerSession();
   if (event.persisted) return;
   agent.clearPendingTurns();
-  sessions.clearLocalHistory();
   localStorage.removeItem(LEGACY_MEMORY_CACHE_STORAGE_KEY);
   resetMemoryHistory();
 }
@@ -1970,7 +2017,8 @@ function handlePageHide(event: PageTransitionEvent) {
 function handlePageShow(event: PageTransitionEvent) {
   agent.resumeConnection();
   if (event.persisted) {
-    sessions.loadSessions();
+    // BFCache restores the existing reactive state and turn routing together.
+    // Reloading storage here could replace newer messages with an older snapshot.
     resetMemoryHistory();
     if (agent.canSend.value) requestMemoryRead('latest');
   }
@@ -1978,7 +2026,9 @@ function handlePageShow(event: PageTransitionEvent) {
 
 onMounted(() => {
   contentResizeObserver = new ResizeObserver(() => {
-    if (shouldAutoScroll.value && !restoringHistoryScroll) scrollToBottom();
+    if (restoringHistoryScroll) return;
+    if (shouldAutoScroll.value) scrollToBottom();
+    else restoreChatScrollAnchor();
   });
   if (chatContents.value) contentResizeObserver.observe(chatContents.value);
   mobileMediaQuery = window.matchMedia(MOBILE_MEDIA_QUERY);
@@ -2390,7 +2440,7 @@ function redactConnectionUrl(value: string): string {
         :style="{ '--subagent-pane-width': `${subAgentPaneWidth}px` }"
       >
         <div class="chat-pane">
-          <section ref="chatContainer" class="chat-area" @scroll="onScroll"
+          <section ref="chatContainer" class="chat-area" style="overflow-anchor: none; scroll-behavior: auto" @scroll="onScroll"
             @wheel.passive="onChatWheel" @touchmove.passive="pauseChatFollowing"
             @keydown="onChatKeydown" @click.capture="onChatInteraction">
             <div ref="chatContents" class="chat-contents">
@@ -2423,11 +2473,13 @@ function redactConnectionUrl(value: string): string {
             <template v-for="item in visibleChatItems" :key="item.key">
               <SystemLogGroup
                 v-if="item.type === 'system-group'"
+                :data-chat-anchor="item.key"
                 :labels="t"
                 :messages="item.messages"
               />
               <ChatMessage
                 v-else
+                :data-chat-anchor="item.key"
                 :labels="t"
                 :message="item.message"
                 :show-debug-info="showDebugInfo"

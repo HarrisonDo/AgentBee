@@ -71,6 +71,7 @@ class go extends Factory
         $this->core->utils->debug('API-Type', $this->core->utils->config->agent_config['agent_llm']['api_type'], 'trace');
         $this->core->utils->debug('Model-ID', $this->core->utils->config->agent_config['agent_llm']['model_id'] ?? 'NONE', 'trace');
         $this->core->utils->debug('WS-Token', $this->core->utils->config->agent_config['agent_server']['ws_token'] ?? 'NONE', 'trace');
+        $this->core->utils->debug('User-Name', $this->core->utils->config->user_name, 'trace');
         $this->core->utils->debug('Workspace', $this->core->utils->config->agent_config['workspace_path'], 'trace');
 
         if (!is_dir($this->core->utils->config->agent_config['workspace_path'])) {
@@ -107,7 +108,7 @@ class go extends Factory
                 $this->core->OSMgr->getPhpPath(),
                 $this->core->app->script_path,
                 '/modules/agent_openai/go/' . $worker_type,
-                $this->core->utils->config->IOData->src_input['name'] ?? WORKER_MAIN,
+                $this->core->utils->config->user_name,
                 $this->core->utils->config->IOData->src_input['port'] ?? 8686
             ]
         )->run($proc_idx);
@@ -919,8 +920,8 @@ class go extends Factory
             ];
 
             try {
-                $this->core->IOData->src_cmd  = $data['tool_calls']['name'];
-                $this->core->IOData->src_argv = $data['handler_args'];
+                $this->core->IOData->src_cmd   = $data['tool_calls']['name'];
+                $this->core->IOData->src_input = $data['handler_args'];
 
                 $handler = $data['handler_args']['handler']::new();
                 $result  = $handler->{$data['handler_args']['action']}($data['handler_args'], $this) ?? '工具执行完成，但未返回数据。';
@@ -948,8 +949,8 @@ class go extends Factory
                 unset($throwable);
             }
 
-            $this->core->IOData->src_cmd  = '';
-            $this->core->IOData->src_argv = [];
+            $this->core->IOData->src_cmd   = '';
+            $this->core->IOData->src_input = [];
         }
 
         if ([] !== $tool_calls) {
