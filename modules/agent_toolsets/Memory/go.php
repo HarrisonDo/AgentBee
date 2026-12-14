@@ -26,6 +26,7 @@ namespace modules\agent_toolsets\Memory;
 
 use modules\agent_core\lib\utils;
 use Nervsys\Core\Factory;
+use Nervsys\Core\Lib\App;
 use Nervsys\Ext\Algo\NGram;
 use Nervsys\Ext\libPDO;
 use Nervsys\Ext\libSQLite;
@@ -78,12 +79,14 @@ class go extends Factory
 
     private const DDL_TASK = '
         CREATE TABLE IF NOT EXISTS agent_task (
-            create_id  INTEGER PRIMARY KEY,
-            session_id CHAR(36) NOT NULL,
-            run_at     INTEGER NOT NULL,
-            repeat     TINYINT DEFAULT 0,
-            interval   INTEGER DEFAULT 0,
-            prompt     TEXT NOT NULL
+            create_id    INTEGER PRIMARY KEY,
+            session_id   CHAR(36) NOT NULL,
+            run_at       INTEGER NOT NULL,
+            days_of_week VARCHAR(28) DEFAULT "",
+            repeat       TINYINT DEFAULT 0,
+            interval     INTEGER DEFAULT 0,
+            status       TINYINT DEFAULT 1,
+            prompt       TEXT NOT NULL
         )';
 
     private const DDL_INDEXES = [
@@ -96,7 +99,7 @@ class go extends Factory
         'CREATE INDEX IF NOT EXISTS idx_mem_level_session_id_create_id ON agent_memory(level, session_id, create_id DESC)',
         'CREATE INDEX IF NOT EXISTS idx_chat_worker_name ON agent_chat(worker_name)',
         'CREATE INDEX IF NOT EXISTS idx_chat_session_id_type_create_id ON agent_chat(session_id, type, create_id DESC)',
-        'CREATE INDEX IF NOT EXISTS idx_task_session_id ON agent_task(session_id)',
+        'CREATE INDEX IF NOT EXISTS idx_task_session_id_status ON agent_task(session_id, status)',
         'CREATE INDEX IF NOT EXISTS idx_task_run_at ON agent_task(run_at)',
     ];
 
@@ -597,7 +600,7 @@ class go extends Factory
     }
 
     /**
-     * @param string $level
+     * @param array  $levels
      * @param int    $date
      * @param int    $offset
      * @param int    $length
@@ -609,7 +612,7 @@ class go extends Factory
      * @throws \ReflectionException
      */
     public function read(
-        string $level,
+        array  $levels,
         int    $date = 0,
         int    $offset = 0,
         int    $length = 10,
@@ -618,14 +621,27 @@ class go extends Factory
         bool   $keep_datetime = false
     ): array
     {
-        if (!in_array($level, self::ALL_LEVELS, true)) {
-            return ['status' => 'error', 'error' => '无效层级：' . $level . '，可用：system/important/daily/misc/all'];
-        }
-
         $session_id = trim($session_id);
 
-        if (in_array($level, ['daily', 'misc', 'all'], true) && '' === $session_id) {
-            return ['status' => 'error', 'error' => 'daily/misc/all须指定会话ID'];
+        if ([] === $levels) {
+            return ['status' => 'error', 'error' => 'levels不能为空，可用：system/important/daily/misc/all'];
+        }
+
+        if (in_array('all', $levels, true)) {
+            $levels = self::LEVELS;
+        }
+
+        foreach ($levels as $level) {
+            if (!in_array($level, self::LEVELS, true)) {
+                return ['status' => 'error', 'error' => '无效层级：' . $level . '，可用：system/important/daily/misc/all'];
+            }
+        }
+
+        $global_levels  = array_values(array_intersect($levels, ['system', 'important']));
+        $session_levels = array_values(array_intersect($levels, ['daily', 'misc']));
+
+        if ([] !== $session_levels && '' === $session_id) {
+            return ['status' => 'error', 'error' => 'levels含daily/misc须指定会话ID'];
         }
 
         if (!$this->isValidDate($date)) {
@@ -640,18 +656,18 @@ class go extends Factory
             ->table('agent_memory')
             ->select('level', 'role', 'content', 'date_key AS date', 'create_id', 'session_id');
 
-        if ('all' !== $level) {
-            $query->where(['level', $level]);
+        if ([] !== $global_levels && [] !== $session_levels) {
+            $where = [['level', $global_levels]];
 
-            if (in_array($level, ['daily', 'misc'], true)) {
-                $query->where(['session_id', $session_id]);
+            foreach ($session_levels as $level) {
+                $where[] = ['or', ['level', $level], ['session_id', $session_id]];
             }
+
+            $query->where(...$where);
+        } elseif ([] !== $global_levels) {
+            $query->where(['level', $global_levels]);
         } else {
-            $query->where(
-                ['level', ['system', 'important']],
-                ['or', ['level', 'daily'], ['session_id', $session_id]],
-                ['or', ['level', 'misc'], ['session_id', $session_id]],
-            );
+            $query->where(['level', $session_levels], ['session_id', $session_id]);
         }
 
         if (0 < $create_id) {
@@ -680,13 +696,13 @@ class go extends Factory
 
         $result = ['status' => 'success', 'data' => $data, 'total' => $query->getLastFoundRows()];
 
-        unset($level, $date, $offset, $length, $session_id, $create_id, $keep_datetime, $query, $now, $data, $item);
+        unset($levels, $date, $offset, $length, $session_id, $create_id, $keep_datetime, $level, $global_levels, $session_levels, $query, $where, $now, $data, $item);
         return $result;
     }
 
     /**
      * @param array  $keywords
-     * @param string $level
+     * @param array  $levels
      * @param int    $date_start
      * @param int    $date_end
      * @param int    $offset
@@ -696,16 +712,48 @@ class go extends Factory
      * @return array|string[]
      * @throws \ReflectionException
      */
-    public function search(array $keywords, string $level = 'all', int $date_start = 0, int $date_end = 0, int $offset = 0, int $length = 20, string $session_id = ''): array
+    public function search(
+        array  $keywords,
+        array  $levels,
+        int    $date_start = 0,
+        int    $date_end = 0,
+        int    $offset = 0,
+        int    $length = 20,
+        string $session_id = ''
+    ): array
     {
-        if (!in_array($level, self::ALL_LEVELS, true)) {
-            return ['status' => 'error', 'error' => '无效层级：' . $level . '，可用：system/important/daily/misc/all'];
-        }
-
         $session_id = trim($session_id);
 
-        if (in_array($level, ['daily', 'misc', 'all'], true) && '' === $session_id) {
-            return ['status' => 'error', 'error' => 'daily/misc/all须指定会话ID'];
+        if ([] === $levels) {
+            return ['status' => 'error', 'error' => 'levels不能为空，可用：system/important/daily/misc/all'];
+        }
+
+        if ([] === $keywords) {
+            return ['status' => 'error', 'error' => 'keywords不能为空'];
+        }
+
+        if (0 > $offset || 0 > $length) {
+            return ['status' => 'error', 'error' => 'offset和length须为非负整数'];
+        }
+
+        if (in_array('all', $levels, true)) {
+            $levels = self::LEVELS;
+        }
+
+        foreach ($levels as $level) {
+            if (!in_array($level, self::LEVELS, true)) {
+                return ['status' => 'error', 'error' => '无效层级：' . $level . '，可用：system/important/daily/misc/all'];
+            }
+        }
+
+        if ([] !== array_intersect($levels, ['daily', 'misc']) && '' === $session_id) {
+            return ['status' => 'error', 'error' => 'levels含daily/misc须指定会话ID'];
+        }
+
+        foreach ($keywords as $word) {
+            if (!is_string($word) || '' === trim($word)) {
+                return ['status' => 'error', 'error' => 'keywords须为非空字符串数组'];
+            }
         }
 
         if (!$this->isValidDate($date_start) || !$this->isValidDate($date_end)) {
@@ -714,22 +762,6 @@ class go extends Factory
 
         if (0 < $date_start && 0 < $date_end && $date_start > $date_end) {
             return ['status' => 'error', 'error' => '起始日期不能晚于结束日期'];
-        }
-
-        if (0 > $offset || 0 > $length) {
-            return ['status' => 'error', 'error' => 'offset和length须为非负整数'];
-        }
-
-        foreach ($keywords as $word) {
-            if (!is_string($word)) {
-                return ['status' => 'error', 'error' => 'keywords须为字符串数组'];
-            }
-        }
-
-        $keywords = array_values(array_unique(array_filter(array_map('trim', $keywords), 'strlen')));
-
-        if ([] === $keywords) {
-            return ['status' => 'error', 'error' => 'keywords不能为空'];
         }
 
         $use_fts = true;
@@ -749,8 +781,8 @@ class go extends Factory
         }
 
         $result = $this->fts_enabled && $use_fts
-            ? $this->searchViaFts($keywords, $level, $date_start, $date_end, $offset, $length, $session_id)
-            : $this->searchViaLike($keywords, $level, $date_start, $date_end, $offset, $length, $session_id);
+            ? $this->searchViaFts($keywords, $levels, $date_start, $date_end, $offset, $length, $session_id)
+            : $this->searchViaLike($keywords, $levels, $date_start, $date_end, $offset, $length, $session_id);
 
         if (isset($result['data'])) {
             $now = time();
@@ -766,7 +798,7 @@ class go extends Factory
 
         $result['status'] = 'success';
 
-        unset($keywords, $level, $date_start, $date_end, $offset, $length, $session_id, $use_fts, $word, $char);
+        unset($keywords, $levels, $date_start, $date_end, $offset, $length, $session_id, $level, $use_fts, $word, $char);
         return $result;
     }
 
@@ -849,28 +881,40 @@ class go extends Factory
      * @param string $session_id
      * @param string $task_prompt
      * @param string $run_at
+     * @param array  $days_of_week
      * @param bool   $repeat
      * @param int    $repeat_interval
+     * @param int    $create_id
      *
-     * @return array
+     * @return array|string[]
      * @throws \ReflectionException
      */
-    public function addTask(string $session_id, string $task_prompt, string $run_at, bool $repeat = false, int $repeat_interval = 0): array
+    public function addTask(string $session_id, string $task_prompt, string $run_at, array $days_of_week = [], bool $repeat = false, int $repeat_interval = 0, int $create_id = 0): array
     {
         $session_id = trim($session_id);
-
         if ('' === $session_id) {
             return ['status' => 'error', 'error' => '缺少会话ID'];
         }
 
         $task_prompt = trim($task_prompt);
-
         if ('' === $task_prompt) {
             return ['status' => 'error', 'error' => '任务指令不能为空'];
         }
 
-        $run_time = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $run_at);
+        $allowed_days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+        $days_of_week = array_values(array_unique($days_of_week));
 
+        if ([] !== $days_of_week) {
+            foreach ($days_of_week as $day) {
+                if (!in_array($day, $allowed_days, true)) {
+                    return ['status' => 'error', 'error' => 'days_of_week须为[]或包含以下值的一个或多个：' . implode('/', $allowed_days)];
+                }
+            }
+
+            unset($day);
+        }
+
+        $run_time = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $run_at);
         if (false === $run_time || $run_time->format('Y-m-d H:i:s') !== $run_at) {
             return ['status' => 'error', 'error' => '执行时间无效'];
         }
@@ -882,15 +926,27 @@ class go extends Factory
             return ['status' => 'error', 'error' => '重复间隔必须大于0'];
         }
 
-        $create_id = $this->generateMicroTimestamp('agent_task');
-        $this->libSQLite->table('agent_task')->replace([
-            'create_id'  => $create_id,
-            'session_id' => $session_id,
-            'run_at'     => $run_at,
-            'repeat'     => $repeat ? 1 : 0,
-            'interval'   => $repeat_interval,
-            'prompt'     => $task_prompt
-        ])->execute();
+        if (0 === $create_id) {
+            $status    = 1;
+            $create_id = $this->generateMicroTimestamp('agent_task');
+        } else {
+            $row    = $this->libSQLite->table('agent_task')->where(['create_id', $create_id])->fetch();
+            $status = $row['status'] ?? 1;
+
+            unset($row);
+        }
+
+        $this->libSQLite->table('agent_task')
+            ->replace([
+                'create_id'    => $create_id,
+                'session_id'   => $session_id,
+                'run_at'       => $run_at,
+                'days_of_week' => [] !== $days_of_week ? implode(',', $days_of_week) : '',
+                'repeat'       => $repeat ? 1 : 0,
+                'interval'     => $repeat_interval,
+                'status'       => $status,
+                'prompt'       => $task_prompt
+            ])->execute();
 
         $result = [
             'status'    => 'success',
@@ -898,7 +954,7 @@ class go extends Factory
             'run_time'  => $this->formatMicroTime($run_at, $now),
         ];
 
-        unset($task_prompt, $run_at, $run_time, $repeat, $repeat_interval, $now, $create_id);
+        unset($session_id, $task_prompt, $run_at, $days_of_week, $repeat, $repeat_interval, $create_id, $allowed_days, $run_time, $now, $status);
         return $result;
     }
 
@@ -935,14 +991,19 @@ class go extends Factory
         $now   = time();
         $tasks = $this->libSQLite
             ->table('agent_task')
-            ->select('create_id', 'repeat', 'interval', 'prompt', 'run_at AS run_time')
+            ->select('create_id', 'days_of_week', 'repeat', 'interval', 'status', 'prompt', 'run_at AS run_time')
             ->where(['session_id', $session_id])
             ->order(['run_at' => 'ASC'])
             ->fetchAll();
 
         foreach ($tasks as &$task) {
-            $task['run_time']    = $this->formatMicroTime($task['run_time'], $now);
-            $task['create_time'] = $this->formatMicroTime($task['create_id'], $now);
+            $task['run_time']     = $this->formatMicroTime($task['run_time'], $now);
+            $task['create_time']  = $this->formatMicroTime($task['create_id'], $now);
+            $task['days_of_week'] = '' !== $task['days_of_week'] ? explode(',', $task['days_of_week']) : [];
+            $task['status']       = match ((int)$task['status']) {
+                1 => '启用',
+                default => '关闭'
+            };
         }
 
         unset($session_id, $now, $task);
@@ -959,10 +1020,9 @@ class go extends Factory
     {
         $now = time();
 
-        // Fetch session tasks
         $tasks = $this->libSQLite->table('agent_task')
-            ->select('create_id', 'prompt', 'run_at', 'repeat', 'interval')
-            ->where(['session_id', $session_id], ['run_at', '<=', $now])
+            ->select('create_id', 'prompt', 'run_at', 'days_of_week', 'repeat', 'interval')
+            ->where(['session_id', $session_id], ['status', 1], ['run_at', '<=', $now])
             ->order(['run_at' => 'ASC'])
             ->fetchAll();
 
@@ -975,24 +1035,16 @@ class go extends Factory
             ];
 
             if ($task['repeat']) {
-                $interval  = (int)$task['interval'];
-                $base_time = (int)$task['run_at'];
-                $next_time = $base_time + $interval;
+                $days_of_week = '' !== $task['days_of_week'] ? explode(',', $task['days_of_week']) : [];
+                $next_time    = $this->getNextRunTime((int)$task['run_at'], $now, (int)$task['interval'], $days_of_week);
 
-                if ($next_time <= $now) {
-                    $periods   = intdiv($now - $base_time, $interval) + 1;
-                    $next_time = $base_time + $periods * $interval;
-                }
-
-                // Update next run time
                 $this->libSQLite->table('agent_task')
                     ->where(['create_id', '=', $task['create_id']])
                     ->update(['run_at' => $next_time])
                     ->execute();
 
-                unset($interval, $base_time, $next_time);
+                unset($days_of_week, $next_time);
             } else {
-                // One-time task: delete it
                 $this->libSQLite->table('agent_task')
                     ->where(['create_id', '=', $task['create_id']])
                     ->delete()
@@ -1002,6 +1054,72 @@ class go extends Factory
 
         unset($session_id, $now, $tasks, $key, $task);
         return $result;
+    }
+
+    /**
+     * @param int   $base_time
+     * @param int   $now
+     * @param int   $interval
+     * @param array $days_of_week
+     *
+     * @return int
+     * @throws \Exception
+     */
+    private function getNextRunTime(int $base_time, int $now, int $interval, array $days_of_week): int
+    {
+        if ([] === $days_of_week) {
+            $run_time = $base_time + $interval;
+
+            if ($run_time <= $now) {
+                $periods  = intdiv($now - $base_time, $interval) + 1;
+                $run_time = $base_time + $periods * $interval;
+            }
+
+            return $run_time;
+        }
+
+        $day_map = ['SUN' => 0, 'MON' => 1, 'TUE' => 2, 'WED' => 3, 'THU' => 4, 'FRI' => 5, 'SAT' => 6];
+        $allowed = [];
+
+        foreach ($days_of_week as $day) {
+            if (isset($day_map[$day])) {
+                $allowed[] = $day_map[$day];
+            }
+        }
+
+        sort($allowed);
+
+        $start_date = (new \DateTimeImmutable())
+            ->setTimestamp($now)
+            ->setTime(0, 0);
+
+        for ($day_offset = 0; $day_offset <= 8; ++$day_offset) {
+            $check_date = $start_date->modify("+{$day_offset} days");
+            $check_day  = (int)$check_date->format('w');
+
+            if (!in_array($check_day, $allowed, true)) {
+                continue;
+            }
+
+            $day_time = $check_date->getTimestamp();
+            $run_time = $day_time;
+
+            if ($run_time <= $now) {
+                $periods  = intdiv($now - $day_time, $interval) + 1;
+                $run_time = $day_time + ($periods * $interval);
+            }
+
+            $next_time = $check_date->modify('+1 day')->getTimestamp();
+
+            if ($run_time < $next_time) {
+                return $run_time;
+            }
+        }
+
+        $run_time = $now + $interval;
+
+        unset($base_time, $now, $interval, $days_of_week, $day_map, $allowed, $start_date, $day_offset, $check_date, $check_day, $day_time, $next_time);
+        return $run_time;
     }
 
     // =========================================================================
@@ -1254,7 +1372,7 @@ class go extends Factory
 
     /**
      * @param array  $keywords
-     * @param string $level
+     * @param array  $levels
      * @param int    $date_start
      * @param int    $date_end
      * @param int    $offset
@@ -1264,7 +1382,7 @@ class go extends Factory
      * @return array
      * @throws \ReflectionException
      */
-    private function searchViaFts(array $keywords, string $level, int $date_start, int $date_end, int $offset, int $length, string $session_id = ''): array
+    private function searchViaFts(array $keywords, array $levels, int $date_start, int $date_end, int $offset, int $length, string $session_id = ''): array
     {
         $keywords = array_map([$this, 'buildTokens'], $keywords);
         $keywords = array_filter($keywords, 'strlen');
@@ -1299,18 +1417,21 @@ class go extends Factory
             ->on(['agent_memory.create_id', '=', 'agent_memory_fts.rowid'])
             ->select('agent_memory.level', 'agent_memory.role', 'agent_memory.content', 'agent_memory.date_key AS date', 'agent_memory.create_id', 'agent_memory.session_id');
 
-        if ('all' !== $level) {
-            $query->where(['agent_memory.level', $level]);
+        $global_levels  = array_values(array_intersect($levels, ['system', 'important']));
+        $session_levels = array_values(array_intersect($levels, ['daily', 'misc']));
 
-            if (in_array($level, ['daily', 'misc'], true)) {
-                $query->where(['agent_memory.session_id', $session_id]);
+        if ([] !== $global_levels && [] !== $session_levels) {
+            $where = [['agent_memory.level', $global_levels]];
+
+            foreach ($session_levels as $level) {
+                $where[] = ['or', ['agent_memory.level', $level], ['agent_memory.session_id', $session_id]];
             }
+
+            $query->where(...$where);
+        } elseif ([] !== $global_levels) {
+            $query->where(['agent_memory.level', $global_levels]);
         } else {
-            $query->where(
-                ['agent_memory.level', ['system', 'important']],
-                ['or', ['agent_memory.level', 'daily'], ['agent_memory.session_id', $session_id]],
-                ['or', ['agent_memory.level', 'misc'], ['agent_memory.session_id', $session_id]],
-            );
+            $query->where(['agent_memory.level', $session_levels], ['agent_memory.session_id', $session_id]);
         }
 
         if (0 < $date_start && 0 < $date_end) {
@@ -1327,16 +1448,15 @@ class go extends Factory
             $query->limit($offset, $length);
         }
 
-        $data  = $query->fetchAll();
-        $total = $query->getLastFoundRows();
+        $result = ['data' => $query->fetchAll(), 'total' => $query->getLastFoundRows()];
 
-        unset($keywords, $level, $date_start, $date_end, $offset, $length, $kw_string, $session_id, $query);
-        return ['data' => $data, 'total' => $total];
+        unset($keywords, $levels, $date_start, $date_end, $offset, $length, $session_id, $kw_string, $query, $global_levels, $session_levels, $level, $where);
+        return $result;
     }
 
     /**
      * @param array  $keywords
-     * @param string $level
+     * @param array  $levels
      * @param int    $date_start
      * @param int    $date_end
      * @param int    $offset
@@ -1346,24 +1466,27 @@ class go extends Factory
      * @return array
      * @throws \ReflectionException
      */
-    private function searchViaLike(array $keywords, string $level, int $date_start, int $date_end, int $offset, int $length, string $session_id = ''): array
+    private function searchViaLike(array $keywords, array $levels, int $date_start, int $date_end, int $offset, int $length, string $session_id = ''): array
     {
         $query = $this->libSQLite
             ->table('agent_memory')
             ->select('level', 'role', 'content', 'date_key AS date', 'create_id', 'session_id');
 
-        if ('all' !== $level) {
-            $query->where(['level', $level]);
+        $global_levels  = array_values(array_intersect($levels, ['system', 'important']));
+        $session_levels = array_values(array_intersect($levels, ['daily', 'misc']));
 
-            if (in_array($level, ['daily', 'misc'], true)) {
-                $query->where(['session_id', $session_id]);
+        if ([] !== $global_levels && [] !== $session_levels) {
+            $where = [['level', $global_levels]];
+
+            foreach ($session_levels as $level) {
+                $where[] = ['or', ['level', $level], ['session_id', $session_id]];
             }
+
+            $query->where(...$where);
+        } elseif ([] !== $global_levels) {
+            $query->where(['level', $global_levels]);
         } else {
-            $query->where(
-                ['level', ['system', 'important']],
-                ['or', ['level', 'daily'], ['session_id', $session_id]],
-                ['or', ['level', 'misc'], ['session_id', $session_id]],
-            );
+            $query->where(['level', $session_levels], ['session_id', $session_id]);
         }
 
         if (0 < $date_start && 0 < $date_end) {
@@ -1385,10 +1508,9 @@ class go extends Factory
             $query->limit($offset, $length);
         }
 
-        $data   = $query->fetchAll();
-        $result = ['data' => $data, 'total' => $query->getLastFoundRows()];
+        $result = ['data' => $query->fetchAll(), 'total' => $query->getLastFoundRows()];
 
-        unset($keywords, $level, $date_start, $date_end, $offset, $length, $session_id, $query, $kw, $pattern, $data);
+        unset($keywords, $levels, $date_start, $date_end, $offset, $length, $session_id, $global_levels, $session_levels, $level, $where, $query, $kw, $pattern);
         return $result;
     }
 }

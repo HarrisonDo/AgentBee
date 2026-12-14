@@ -73,7 +73,7 @@ class skills
             'type'     => 'function',
             'function' => [
                 'name'        => 'exec',
-                'description' => '运行外部程序；沙箱关闭时可用。返回stdout、stderr；status不代表程序退出码。',
+                'description' => '同步运行外部程序，沙箱关闭时可用。返回stdout、stderr；status不代表程序退出码。',
                 'parameters'  => [
                     'type'       => 'object',
                     'properties' => [
@@ -90,18 +90,33 @@ class skills
         [
             'type'     => 'function',
             'function' => [
+                'name'        => 'execAsync',
+                'description' => '异步执行长耗时命令，系统接管输出至日志，沙箱关闭时可用。返回status（任务提交状态，非程序退出码）、message（含日志路径）。',
+                'parameters'  => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'command'  => ['type' => 'string', 'description' => '纯业务命令，语法完整且显式闭合（如for需done），支持管道，禁止截断和重定向（系统追加）。'],
+                        'log_name' => ['type' => 'string', 'default' => '', 'description' => '自定义日志文件名（不含扩展名），空则随机。']
+                    ],
+                    'required'   => ['command']
+                ]
+            ]
+        ],
+        [
+            'type'     => 'function',
+            'function' => [
                 'name'        => 'readFile',
                 'description' => '读取/搜索文本、载入图片或读取二进制。文本自动转UTF-8，支持LF/CRLF，单行≤16MB。返回file_type；带行号的文本content、total_lines，搜索另含total_matches；二进制含十六进制content、total_bytes；图片载入视觉上下文。',
                 'parameters'  => [
                     'type'       => 'object',
                     'properties' => [
                         'file_path'     => ['type' => 'string', 'description' => '本地文件路径。'],
-                        'read_range'    => ['type' => 'array', 'items' => ['type' => 'integer'], 'default' => [1, 200], 'description' => '文本：1、首项为正数：[起始行号，结束行号]，为从起始行号读取至结束行号，且包含首尾，1为第一行；2、首项为负数（读文末）：[倒数起始行号，读取行数]，为从末尾往前数的起始行号，正序读取第二项行数（含该行），-1为最后一行，第二项为读取行数，非结束行号，0为读至末尾；起始行号越界取首行，正序输出。二进制：[偏移，字节数]，首项须为0或正数，偏移从0开始，字节数传0为读至末尾，默认值跳过首字节。全局：传[]读全文，越界自动截断，图片忽略此参数。'],
-                        'pattern'       => ['type' => 'string', 'default' => '', 'description' => '范围内逐行字面搜索，忽略大小写，禁止换行/NUL；空=读取。二进制须为空，图片忽略。'],
+                        'read_range'    => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => '文本：1、[]：全文读取/搜索；2、[起始行,结束行]：首项为正数，行号从1起，含首尾；3、[倒数起始行,读取行数]：首项为-N，表示倒数第N行，-1为末行；从该行向文件末尾读取指定行数，含该行，行数0读至末尾。二进制：[]：读取全部；[字节偏移,字节数]：偏移为非负整数，从0起，字节数0读至末尾。文本/二进制：范围超出文件头尾时截断。图片：传[]。'],
+                        'pattern'       => ['type' => 'string', 'default' => '', 'description' => '在read_range范围内逐行字面搜索；全文搜索须传read_range=[]，忽略大小写，禁止换行/NUL；空=读取。二进制须为空，图片忽略。'],
                         'context_lines' => ['type' => 'array', 'items' => ['type' => 'integer'], 'default' => [3, 3], 'description' => '搜索上下文[前行数,后行数]，须为两个非负整数；限于read_range，重叠去重。普通文本读取仍校验；图片、二进制忽略。'],
                         'render_image'  => ['type' => 'boolean', 'default' => false, 'description' => '图片是否同时展示给用户；不影响模型载入，其他文件忽略。']
                     ],
-                    'required'   => ['file_path']
+                    'required'   => ['file_path', 'read_range']
                 ]
             ]
         ],

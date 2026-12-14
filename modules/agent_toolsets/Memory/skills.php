@@ -139,18 +139,18 @@ class skills
             'type'     => 'function',
             'function' => [
                 'name'        => 'read',
-                'description' => '按层级、日期读取记忆。返回data和匹配总数total或error。',
+                'description' => '按层级数组、日期读取记忆，支持读取多个层级。返回data和匹配总数total或error。',
                 'parameters'  => [
                     'type'       => 'object',
                     'properties' => [
-                        'level'      => ['type' => 'string', 'enum' => ['system', 'important', 'daily', 'misc', 'all'], 'description' => '记忆层级；all=全局层＋指定会话记录'],
+                        'levels'     => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['system', 'important', 'daily', 'misc', 'all']], 'description' => '要读取的层级数组，可组合多层级；all=全局层＋指定会话记录'],
                         'date'       => ['type' => 'integer', 'minimum' => 0, 'default' => 0, 'description' => '归档日期YYYYMMDD；0=不限'],
                         'offset'     => ['type' => 'integer', 'minimum' => 0, 'default' => 0, 'description' => '从最新记录起跳过的条数；页内按ID正序'],
                         'length'     => ['type' => 'integer', 'minimum' => 0, 'default' => 10, 'description' => '读取条数；0=全部并忽略offset'],
-                        'session_id' => ['type' => 'string', 'default' => '', 'description' => 'daily/misc/all必传目标会话ID；system/important不传'],
+                        'session_id' => ['type' => 'string', 'default' => '', 'description' => 'levels含daily/misc/all时必传目标会话ID；仅system/important可不传'],
                         'create_id'  => ['type' => 'integer', 'minimum' => 0, 'default' => 0, 'description' => '游标：仅取create_id小于此值的记录(0=不限)']
                     ],
-                    'required'   => ['level']
+                    'required'   => ['levels']
                 ],
             ],
         ],
@@ -158,19 +158,19 @@ class skills
             'type'     => 'function',
             'function' => [
                 'name'        => 'search',
-                'description' => '上下文不足且主题明确时搜索记忆。返回data和匹配总数total或error。',
+                'description' => '上下文不足且主题明确时，按关键词数组、层级数组、日期搜索记忆；支持搜索多个层级，灵活组合搜索条件。返回data和匹配总数total或error。',
                 'parameters'  => [
                     'type'       => 'object',
                     'properties' => [
                         'keywords'   => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => '建议1–5个特征词，全部匹配；勿用表情或纯符号'],
-                        'level'      => ['type' => 'string', 'enum' => ['system', 'important', 'daily', 'misc', 'all'], 'description' => '记忆层级；all=全局层＋指定会话记录'],
+                        'levels'     => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['system', 'important', 'daily', 'misc', 'all']], 'description' => '要搜索的层级数组，可组合多层级；all=全局层＋指定会话记录'],
                         'date_start' => ['type' => 'integer', 'minimum' => 0, 'default' => 0, 'description' => '起始归档日期YYYYMMDD（含）；0=不限'],
                         'date_end'   => ['type' => 'integer', 'minimum' => 0, 'default' => 0, 'description' => '结束归档日期YYYYMMDD（含）；0=不限'],
                         'offset'     => ['type' => 'integer', 'minimum' => 0, 'default' => 0, 'description' => '从最新记录起跳过的条数；页内按ID倒序'],
                         'length'     => ['type' => 'integer', 'minimum' => 0, 'default' => 20, 'description' => '读取条数；0=全部并忽略offset，建议10–30'],
-                        'session_id' => ['type' => 'string', 'default' => '', 'description' => 'daily/misc/all必传目标会话ID；system/important不传']
+                        'session_id' => ['type' => 'string', 'default' => '', 'description' => 'daily/misc/all必传目标会话ID；system/important可不传']
                     ],
-                    'required'   => ['level', 'keywords']
+                    'required'   => ['keywords', 'levels']
                 ],
             ],
         ],
@@ -196,15 +196,17 @@ class skills
             'type'     => 'function',
             'function' => [
                 'name'        => 'addTask',
-                'description' => '为指定会话添加定时任务，可重复。返回create_id、run_time或error。',
+                'description' => '添加或修改定时任务。create_id为0时新增，传入已有ID时修改。返回create_id、run_time或error。',
                 'parameters'  => [
                     'type'       => 'object',
                     'properties' => [
                         'session_id'      => ['type' => 'string', 'description' => '会话ID'],
                         'task_prompt'     => ['type' => 'string', 'description' => '到期执行的完整指令，包含必要上下文，不可为空'],
-                        'run_at'          => ['type' => 'string', 'description' => '执行时间YYYY-MM-DD HH:mm:ss，早于当前时间会立即执行'],
-                        'repeat'          => ['type' => 'boolean', 'default' => false, 'description' => '是否重复'],
-                        'repeat_interval' => ['type' => 'integer', 'default' => 0, 'description' => '重复间隔（秒）；repeat=true时须大于0']
+                        'run_at'          => ['type' => 'string', 'description' => '首次执行时间YYYY-MM-DD HH:mm:ss，早于当前时间会立即执行'],
+                        'days_of_week'    => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']], 'default' => [], 'description' => '限定周几重复执行，空数组=不限；配合repeat使用，仅在指定周内按interval触发'],
+                        'repeat'          => ['type' => 'boolean', 'default' => false, 'description' => '是否重复执行'],
+                        'repeat_interval' => ['type' => 'integer', 'default' => 0, 'description' => '重复间隔（秒）；repeat=true时须大于0'],
+                        'create_id'       => ['type' => 'integer', 'default' => 0, 'description' => '任务ID。传0表示新增，传已有ID表示修改该任务']
                     ],
                     'required'   => ['session_id', 'task_prompt', 'run_at']
                 ],
@@ -228,7 +230,7 @@ class skills
             'type'     => 'function',
             'function' => [
                 'name'        => 'listTasks',
-                'description' => '查询指定会话的定时任务。返回tasks或error。',
+                'description' => '查询指定会话的定时任务列表。返回tasks（每条含create_id、days_of_week、repeat、interval、status、prompt、run_time、create_time）或error。',
                 'parameters'  => [
                     'type'       => 'object',
                     'properties' => [

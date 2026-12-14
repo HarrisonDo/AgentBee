@@ -33,14 +33,13 @@ class handler extends Factory
     public int $cmd_id  = 0;
     public int $timeout = 30;
 
-    public string $curr_id = '';
-
     public array $config       = [];
+    public array $curr_id      = [];
     public array $tab_list     = [];
     public array $browser_data = [];
 
     public const START_ARGS = [
-        '--lang=zh-CN',
+        '--disable-blink-features=AutomationControlled',
         '--window-size=' . self::VIEWPORT_WIDTH . ',' . self::VIEWPORT_HEIGHT,
         '--disable-background-timer-throttling',
         '--disable-backgrounding-occluded-windows',
@@ -55,6 +54,7 @@ class handler extends Factory
         '--disable-renderer-backgrounding',
         '--disable-suggestions-ui',
         '--disable-sync',
+        '--disable-quic',
         '--no-first-run',
         '--no-default-browser-check',
         '--remote-allow-origins=*',
@@ -108,17 +108,38 @@ class handler extends Factory
     public function start(array $payload_data, agent_core $agent_core): string
     {
         if ($this->isBrowserAlive($payload_data, $agent_core)) {
-            return '浏览器实例已存在，可直接进行操作。当前已打开' . count($this->tab_list) . '个标签页。';
+            return '浏览器实例已存在，可直接进行操作。当前已打开' . count($this->tab_list[$payload_data['session_id']]) . '个标签页。';
         }
 
         $start_args = self::START_ARGS;
+
+        if (false !== stripos($agent_core->core->utils->config->agent_config['agent_server']['locale'], 'zh')) {
+            $start_args[] = '--lang=zh-CN';
+            $start_args[] = '--accept-lang=zh-CN,zh;q=0.9,en;q=0.8';
+        } else {
+            $start_args[] = '--lang=en-US';
+            $start_args[] = '--accept-lang=en-US,en;q=0.9';
+        }
 
         if ($payload_data['params']['headless'] ?? true) {
             $start_args[] = '--headless=new';
         }
 
-        $config       = $this->loadConfig($agent_core);
-        $data_dir     = rtrim($agent_core->core->utils->config->agent_config['workspace_path'], '/\\') . DIRECTORY_SEPARATOR . 'BrowserData';
+        $config = $this->loadConfig($agent_core);
+
+        $platform = match (PHP_OS) {
+            'WINNT' => 'Windows NT 10.0; Win64; x64',
+            'Darwin' => 'Macintosh; Intel Mac OS X 10_15_7',
+            default => 'X11; Linux x86_64',
+        };
+
+        $user_agent = 'Mozilla/5.0 (' . $platform . ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+
+        $data_dir = rtrim($agent_core->core->utils->config->agent_config['workspace_path'], '/\\') . DIRECTORY_SEPARATOR
+            . 'BrowserData' . DIRECTORY_SEPARATOR
+            . $payload_data['session_id'] . DIRECTORY_SEPARATOR;
+
+        $start_args[] = '--user-agent=' . $user_agent;
         $start_args[] = '--user-data-dir=' . $data_dir;
 
         $browser_idx = $agent_core->core->utils
@@ -171,8 +192,9 @@ class handler extends Factory
 
                 if ('' !== $tab_id && '' !== $tab_ws) {
                     if ('' === $ws_addr) {
-                        $ws_addr       = $tab_ws;
-                        $this->curr_id = $tab_id;
+                        $ws_addr = $tab_ws;
+
+                        $this->curr_id[$payload_data['session_id']] = $tab_id;
                     }
 
                     $tab_list[$tab_id] = [
@@ -194,9 +216,9 @@ class handler extends Factory
             return '浏览器启动失败（未获取到页面WebSocket地址），请重试。';
         }
 
-        $this->tab_list = $tab_list;
+        $this->tab_list[$payload_data['session_id']] = $tab_list;
 
-        $this->browser_data = [
+        $this->browser_data[$payload_data['session_id']] = [
             'browser_idx'  => $browser_idx,
             'browser_pid'  => $browser_pid,
             'browser_addr' => $browser_addr,
@@ -206,9 +228,9 @@ class handler extends Factory
         ];
 
         $agent_core->core->utils->debug('Browser', 'Ready for connections.', 'trace');
-        $message = '浏览器已就绪，当前标签页`target_id`：`' . $this->curr_id . '`，可继续操作。';
+        $message = '浏览器已就绪，当前标签页`target_id`：`' . $this->curr_id[$payload_data['session_id']] . '`，可继续操作。';
 
-        unset($payload_data, $agent_core, $start_args, $data_dir, $browser_idx, $browser_pid, $browser_addr, $i, $err_msg, $marker, $ws_pos, $local_port, $debugger, $tab_list, $ws_addr);
+        unset($payload_data, $agent_core, $start_args, $data_dir, $platform, $user_agent, $browser_idx, $browser_pid, $browser_addr, $i, $err_msg, $marker, $ws_pos, $local_port, $debugger, $tab_list, $ws_addr);
         return $message;
     }
 
@@ -220,20 +242,20 @@ class handler extends Factory
      */
     public function close(array $payload_data, agent_core $agent_core): string
     {
-        if ([] === $this->browser_data) {
+        if (!isset($this->browser_data[$payload_data['session_id']])) {
             return '浏览器实例未启动，无需关闭。';
         }
 
         try {
-            $agent_core->core->utils->OSMgr->killPid($this->browser_data['browser_pid']);
-            $agent_core->core->utils->procMgr->close($this->browser_data['browser_idx']);
-            $agent_core->core->utils->removePid($this->browser_data['browser_pid']);
+            $agent_core->core->utils->OSMgr->killPid($this->browser_data[$payload_data['session_id']]['browser_pid']);
+            $agent_core->core->utils->procMgr->close($this->browser_data[$payload_data['session_id']]['browser_idx']);
+            $agent_core->core->utils->removePid($this->browser_data[$payload_data['session_id']]['browser_pid']);
         } catch (\Throwable) {
         }
 
-        $this->curr_id      = '';
-        $this->tab_list     = [];
-        $this->browser_data = [];
+        unset($this->curr_id[$payload_data['session_id']]);
+        unset($this->tab_list[$payload_data['session_id']]);
+        unset($this->browser_data[$payload_data['session_id']]);
 
         $agent_core->core->utils->debug('Browser', 'Closed.', 'trace');
         return '浏览器实例已关闭。';
@@ -278,12 +300,12 @@ class handler extends Factory
      */
     public function listTabs(array $payload_data, agent_core $agent_core): array
     {
-        if ([] === $this->browser_data) {
+        if (!isset($this->browser_data[$payload_data['session_id']])) {
             return ['status' => 'error', 'error' => '浏览器实例未启动，请先启动浏览器。'];
         }
 
         $tab_list = [];
-        $debugger = $this->fetchDebugger($this->browser_data['debug_port']);
+        $debugger = $this->fetchDebugger($this->browser_data[$payload_data['session_id']]['debug_port']);
 
         foreach ($debugger as $item) {
             if (isset($item['type']) && 'page' === $item['type'] && isset($item['webSocketDebuggerUrl'])) {
@@ -299,26 +321,29 @@ class handler extends Factory
                     'ws_addr'   => $tab_ws,
                     'url'       => $item['url'] ?? '',
                     'title'     => $item['title'] ?? '',
-                    'status'    => $this->tab_list[$tab_id]['status'] ?? 'ready',
-                    'action'    => $this->tab_list[$tab_id]['action'] ?? 'idle',
-                    'injected'  => $this->tab_list[$tab_id]['injected'] ?? false,
+                    'status'    => $this->tab_list[$payload_data['session_id']][$tab_id]['status'] ?? 'ready',
+                    'action'    => $this->tab_list[$payload_data['session_id']][$tab_id]['action'] ?? 'idle',
+                    'injected'  => $this->tab_list[$payload_data['session_id']][$tab_id]['injected'] ?? false,
                 ];
             }
         }
 
-        $this->tab_list = $tab_list;
+        $this->tab_list[$payload_data['session_id']] = $tab_list;
 
-        if (!isset($this->tab_list[$this->curr_id])) {
-            $this->curr_id = array_key_first($this->tab_list) ?: '';
+        if (!isset($this->tab_list[$payload_data['session_id']][$this->curr_id[$payload_data['session_id']]])) {
+            $this->curr_id[$payload_data['session_id']] = array_key_first($this->tab_list[$payload_data['session_id']]) ?: '';
 
-            if ('' !== $this->curr_id && isset($this->tab_list[$this->curr_id]['ws_addr'])) {
-                $this->browser_data['debug_addr'] = $this->tab_list[$this->curr_id]['ws_addr'];
+            if (
+                '' !== $this->curr_id[$payload_data['session_id']]
+                && isset($this->tab_list[$payload_data['session_id']][$this->curr_id[$payload_data['session_id']]]['ws_addr'])
+            ) {
+                $this->browser_data[$payload_data['session_id']]['debug_addr'] = $this->tab_list[$payload_data['session_id']][$this->curr_id[$payload_data['session_id']]]['ws_addr'];
             }
         }
 
         foreach ($tab_list as $tab_id => $item) {
             unset($tab_list[$tab_id]['ws_addr'], $tab_list[$tab_id]['injected']);
-            $tab_list[$tab_id]['is_current'] = $tab_id === $this->curr_id;
+            $tab_list[$tab_id]['is_current'] = $tab_id === $this->curr_id[$payload_data['session_id']];
         }
 
         unset($payload_data, $agent_core, $debugger, $item, $tab_id, $tab_ws);
@@ -397,7 +422,15 @@ class handler extends Factory
 
         $press_params               = $base_params;
         $press_params['mouse_type'] = 'mousePressed';
-        $result                     = $this->sendCommand($agent_core, ['params' => $press_params], 'click');
+
+        $result = $this->sendCommand(
+            $agent_core,
+            [
+                'session_id' => $payload_data['session_id'],
+                'params'     => $press_params
+            ],
+            'click'
+        );
 
         if ('success' !== ($result['status'] ?? 'error')) {
             return $result;
@@ -405,7 +438,15 @@ class handler extends Factory
 
         $release_params               = $base_params;
         $release_params['mouse_type'] = 'mouseReleased';
-        $result                       = $this->sendCommand($agent_core, ['params' => $release_params], 'click');
+
+        $result = $this->sendCommand(
+            $agent_core,
+            [
+                'session_id' => $payload_data['session_id'],
+                'params'     => $release_params
+            ],
+            'click'
+        );
 
         if ('success' === ($result['status'] ?? 'error')) {
             $result['message'] = $this->getMessage('click');
@@ -686,7 +727,8 @@ class handler extends Factory
         }
 
         $hover_data = [
-            'params' => [
+            'session_id' => $payload_data['session_id'],
+            'params'     => [
                 'x' => (float)$position['x'],
                 'y' => (float)$position['y'],
             ],
@@ -795,6 +837,7 @@ class handler extends Factory
 
     /**
      * @param string     $target_id
+     * @param array      $payload_data
      * @param agent_core $agent_core
      *
      * @return void
@@ -802,48 +845,34 @@ class handler extends Factory
      * @throws \ReflectionException
      * @throws \Exception
      */
-    public function injectScript(string $target_id, agent_core $agent_core): void
+    public function injectScript(string $target_id, array $payload_data, agent_core $agent_core): void
     {
-        if (true === ($this->tab_list[$target_id]['injected'] ?? false)) {
+        if (true === ($this->tab_list[$payload_data['session_id']][$target_id]['injected'] ?? false)) {
             return;
         }
 
-        $ws_addr = $this->tab_list[$target_id]['ws_addr'] ?? '';
+        $ws_addr = $this->tab_list[$payload_data['session_id']][$target_id]['ws_addr'] ?? '';
 
         if ('' === $ws_addr) {
             throw new \RuntimeException('无法注入脚本：标签页WebSocket地址无效。');
         }
 
-        $source = '(function(){"use strict";try{var g=function(){return false;};Object.defineProperty(g,"toString",{value:function(){return "function get webdriver() { [native code] }";},configurable:true});Object.defineProperty(Navigator.prototype,"webdriver",{configurable:true,enumerable:true,get:g});}catch(e){}try{if(!window.chrome){window.chrome={};}if(!window.chrome.runtime){window.chrome.runtime={connect:function(){},sendMessage:function(){}};}}catch(e){}try{if(0===navigator.plugins.length){var seeds=[["Chrome PDF Plugin","internal-pdf-viewer"],["Chrome PDF Viewer","mhjfbmdgcfjbbpaeojofohoefgiehjai"],["Native Client","internal-nacl-plugin"]];var fp=Object.create(PluginArray.prototype);fp.item=function(i){return this[i]||null;};fp.namedItem=function(n){return Array.prototype.find.call(this,function(p){return p.name===n;})||null;};seeds.forEach(function(s,i){var pl=Object.create(Plugin.prototype);Object.defineProperty(pl,"name",{value:s[0]});Object.defineProperty(pl,"filename",{value:s[1]});Object.defineProperty(pl,"description",{value:"Portable Document Format"});Object.defineProperty(pl,"length",{value:0});fp[i]=pl;});Object.defineProperty(fp,"length",{value:seeds.length});Object.defineProperty(Navigator.prototype,"plugins",{get:function(){return fp;}});}}catch(e){}try{if(window.Notification&&"denied"===Notification.permission){Object.defineProperty(Notification,"permission",{get:function(){return "default";}});}if(navigator.permissions&&navigator.permissions.query){var oq=navigator.permissions.query.bind(navigator.permissions);navigator.permissions.query=function(p){if(p&&"notifications"===p.name){return Promise.resolve({state:Notification.permission,onchange:null});}return oq(p);};}}catch(e){}try{if(window.outerHeight===window.innerHeight&&window.innerHeight>0){Object.defineProperty(window,"outerHeight",{get:function(){return window.innerHeight+85;}});}}catch(e){}})();';
+        $source = '(function(){"use strict";var W=function(){try{return window.top===window.self?window:window.top}catch(e){return window}}(),UA=String(navigator.userAgent).replace(/HeadlessChrome/g,"Chrome"),PLATFORM=/Windows|Win32/i.test(UA)?"Win32":/Macintosh|Mac OS X/i.test(UA)?"MacIntel":/Android/i.test(UA)?"Linux armv8l":"Linux x86_64",UAPL=/Windows/i.test(UA)?"Windows":/Macintosh/i.test(UA)?"macOS":"Linux",LANGS=["zh-CN","zh"],N=function(){return void 0},F=function(name,src){try{Object.defineProperty(src,"toString",{value:function(){return"function get "+name+"() { [native code] }"},configurable:!0})}catch(e){}},DP=function(o,n,g){try{Object.defineProperty(o,n,{configurable:!0,enumerable:!0,get:g})}catch(e){}};try{Object.defineProperty(navigator,"userAgent",{configurable:!0,get:function(){return UA}}),F("userAgent",Object.getOwnPropertyDescriptor(navigator,"userAgent").get)}catch(e){}try{Object.defineProperty(navigator,"appVersion",{configurable:!0,get:function(){return UA.substring(8)}}),F("appVersion",Object.getOwnPropertyDescriptor(navigator,"appVersion").get)}catch(e){}F("webdriver",N),DP(Navigator.prototype,"webdriver",N);try{Object.defineProperty(navigator,"webdriver",{configurable:!0,get:N})}catch(e){}var P=function(){return PLATFORM};F("platform",P),DP(Navigator.prototype,"platform",P);var LG=function(){return LANGS.slice()};F("languages",LG),DP(Navigator.prototype,"languages",LG);var LAG=function(){return"zh-CN"};F("language",LAG),DP(Navigator.prototype,"language",LAG);try{var UAD=navigator.userAgentData;if(UAD){Object.defineProperty(UAD,"platform",{configurable:!0,get:function(){return UAPL}});var UL=function(){return LANGS.slice()};F("languages",UL),Object.defineProperty(UAD,"languages",{configurable:!0,get:UL});var GH=UAD.getHighEntropyValues;if(GH){var NG=function(h){var s=this;return Promise.resolve(GH.call(s,h)).then(function(v){if(v&&"object"==typeof v){try{Object.defineProperty(v,"platform",{configurable:!0,get:function(){return UAPL}})}catch(e){}}return v})};F("getHighEntropyValues",NG);try{Object.defineProperty(UAD,"getHighEntropyValues",{configurable:!0,writable:!0,value:NG})}catch(e){}}}}catch(e){}try{W.chrome||(W.chrome={}),W.chrome.runtime=W.chrome.runtime||{connect:function(){},sendMessage:function(){},id:void 0},W.chrome.csi=W.chrome.csi||function(){return{onloadT:Date.now(),pageT:0,startE:Date.now(),tran:15}},W.chrome.loadTimes=W.chrome.loadTimes||function(){return{requestTime:Date.now()/1e3,startLoadTime:Date.now()/1e3,commitLoadTime:Date.now()/1e3,finishDocumentLoadTime:Date.now()/1e3,finishLoadTime:Date.now()/1e3,firstPaintTime:0,navigationType:"Other",wasNpnNegotiated:!0,npnNegotiatedProtocol:"h2",wasAlternateProtocolAvailable:!1,connectionInfo:"h2"}}}catch(e){}try{if(0===navigator.plugins.length){var seeds=[["Chrome PDF Plugin","internal-pdf-viewer","Portable Document Format"],["Chrome PDF Viewer","mhjfbmdgcfjbbpaeojofohoefgiehjai",""],["Native Client","internal-nacl-plugin","Native Client Executable"]],fp=Object.create(PluginArray.prototype);fp.item=function(i){return this[i]||null},fp.namedItem=function(n){return Array.prototype.find.call(this,function(p){return p.name===n})||null},seeds.forEach(function(s,i){var pl=Object.create(Plugin.prototype);Object.defineProperty(pl,"name",{value:s[0],enumerable:!0}),Object.defineProperty(pl,"filename",{value:s[1],enumerable:!0}),Object.defineProperty(pl,"description",{value:s[2],enumerable:!0}),Object.defineProperty(pl,"length",{value:0,enumerable:!0}),fp[i]=pl}),Object.defineProperty(fp,"length",{value:seeds.length});var pg=function(){return fp};F("plugins",pg),DP(Navigator.prototype,"plugins",pg),Object.defineProperty(navigator,"plugins",{configurable:!0,get:pg})}}catch(e){}try{if(W.Notification&&"denied"===W.Notification.permission){var np=function(){return"default"};F("permission",np),Object.defineProperty(W.Notification,"permission",{configurable:!0,get:np});if(W.navigator.permissions&&W.navigator.permissions.query){var oq=W.navigator.permissions.query.bind(W.navigator.permissions),nq=function(p){return p&&"notifications"===p.name?Promise.resolve({state:"default",onchange:null}):oq(p)};Object.defineProperty(nq,"toString",{value:function(){return"function query() { [native code] }"},configurable:!0}),W.navigator.permissions.query=nq}}}catch(e){}try{W===window&&W.outerHeight===W.innerHeight&&W.innerHeight>0&&(Object.defineProperty(W,"outerHeight",{get:function(){return W.innerHeight+88}}),Object.defineProperty(W,"outerWidth",{get:function(){return W.innerWidth+16}}))}catch(e){}})();';
 
         $socketMgr = SocketMgr::new('injector');
         $socketMgr->createWSClient($ws_addr);
 
         $commands = [
             [
-                'method' => 'Emulation.setDeviceMetricsOverride',
-                'params' => [
-                    'width'             => self::VIEWPORT_WIDTH,
-                    'height'            => self::VIEWPORT_HEIGHT,
-                    'deviceScaleFactor' => 1,
-                    'mobile'            => false,
-                    'screenWidth'       => self::VIEWPORT_WIDTH,
-                    'screenHeight'      => self::VIEWPORT_HEIGHT,
-                ],
+                'method' => 'Page.enable',
+                'params' => (object)[],
             ],
             [
                 'method' => 'Page.addScriptToEvaluateOnNewDocument',
                 'params' => [
-                    'source' => $source,
+                    'source' => $source
                 ],
-            ],
-            [
-                'method' => 'Runtime.evaluate',
-                'params' => [
-                    'expression'    => $source,
-                    'returnByValue' => true,
-                ],
-            ],
+            ]
         ];
 
         foreach ($commands as $command) {
@@ -860,16 +889,40 @@ class handler extends Factory
             $socketMgr->sendMessage($socketMgr->master_id, $socketMgr->wsEncode($message, false, true));
         }
 
-        $write = $except = null;
-        $read  = $socketMgr->master_sock;
+        $write     = $except = null;
+        $expect    = count($commands);
+        $got       = 0;
+        $has_error = false;
+        $dead_line = microtime(true) + 3;
 
-        stream_select($read, $write, $except, 3);
+        while (microtime(true) < $dead_line) {
+            $remaining    = $dead_line - microtime(true);
+            $seconds      = (int)$remaining;
+            $microseconds = (int)(($remaining - $seconds) * 1000000);
+            $read_sock    = $socketMgr->master_sock;
+
+            if (1 !== stream_select($read_sock, $write, $except, $seconds, $microseconds)) {
+                break;
+            }
+
+            $response = $socketMgr->readMessage($socketMgr->master_id, true);
+
+            if (str_contains($response, '"error"')) {
+                $has_error = true;
+                $agent_core->core->utils->debug('Browser', 'Inject rejected: ' . $response, 'warn');
+            }
+
+            if (++$got >= $expect) {
+                break;
+            }
+        }
+
         Factory::destroy($socketMgr);
 
-        $this->tab_list[$target_id]['injected'] = true;
-        $agent_core->core->utils->debug('Browser', 'Inject scripts into ' . $target_id, 'trace');
+        $this->tab_list[$payload_data['session_id']][$target_id]['injected'] = ($got >= $expect && false === $has_error);
+        $agent_core->core->utils->debug('Browser', 'Inject ' . $target_id . ' -> got ' . $got . '/' . $expect . ($has_error ? ' (error)' : ' (ok)'), 'trace');
 
-        unset($target_id, $agent_core, $ws_addr, $source, $socketMgr, $commands, $command, $cmd_id, $message, $write, $except, $read);
+        unset($target_id, $payload_data, $agent_core, $ws_addr, $source, $socketMgr, $commands, $command, $cmd_id, $message, $write, $except, $read_sock, $expect, $got, $has_error, $response);
     }
 
     /**
@@ -881,14 +934,14 @@ class handler extends Factory
      */
     public function isBrowserAlive(array $payload_data, agent_core $agent_core): bool
     {
-        if ([] === $this->browser_data) {
+        if (!isset($this->browser_data[$payload_data['session_id']]['browser_addr'])) {
             return false;
         }
 
         $socketMgr = SocketMgr::new('checker');
 
         try {
-            $socketMgr->createWSClient($this->browser_data['browser_addr'] ?? '');
+            $socketMgr->createWSClient($this->browser_data[$payload_data['session_id']]['browser_addr']);
             $alive = true;
         } catch (\Throwable) {
             $this->close($payload_data, $agent_core);
@@ -964,7 +1017,7 @@ class handler extends Factory
         }
 
         $ws_addr   = '';
-        $debugger  = $this->fetchDebugger($this->browser_data['debug_port']);
+        $debugger  = $this->fetchDebugger($this->browser_data[$payload_data['session_id']]['debug_port']);
         $target_id = $msg_data['result']['targetId'];
 
         if ([] !== $debugger) {
@@ -980,7 +1033,7 @@ class handler extends Factory
             return ['status' => 'error', 'error' => '创建标签页失败（无WebSocket地址），请重试。'];
         }
 
-        $this->tab_list[$target_id] = [
+        $this->tab_list[$payload_data['session_id']][$target_id] = [
             'ws_addr'  => $ws_addr,
             'url'      => $payload_data['params']['url'] ?? 'about:blank',
             'title'    => '',
@@ -989,7 +1042,7 @@ class handler extends Factory
             'injected' => false
         ];
 
-        $this->curr_id = $target_id;
+        $this->curr_id[$payload_data['session_id']] = $target_id;
 
         unset($payload_data, $msg_data, $agent_core, $ws_addr, $debugger, $item);
         return [
@@ -1014,22 +1067,23 @@ class handler extends Factory
 
         $target_id = $payload_data['params']['target_id'] ?? '';
 
-        if ('' !== $target_id && isset($this->tab_list[$target_id])) {
-            unset($this->tab_list[$target_id]);
+        if ('' !== $target_id && isset($this->tab_list[$payload_data['session_id']][$target_id])) {
+            unset($this->tab_list[$payload_data['session_id']][$target_id]);
         }
 
-        if ([] === $this->tab_list) {
+        if ([] === ($this->tab_list[$payload_data['session_id']] ?? [])) {
             $this->close($payload_data, $agent_core);
             unset($payload_data, $msg_data, $agent_core, $target_id);
             return ['status' => 'success', 'message' => '最后一个标签页已关闭，浏览器实例已退出。'];
         }
 
-        if ($this->curr_id === $target_id) {
-            $tab_ids       = array_keys($this->tab_list);
-            $this->curr_id = [] !== $tab_ids ? $tab_ids[0] : '';
+        if ($this->curr_id[$payload_data['session_id']] === $target_id) {
+            $tab_ids = array_keys($this->tab_list[$payload_data['session_id']]);
 
-            if ('' !== $this->curr_id) {
-                $this->browser_data['debug_addr'] = $this->tab_list[$this->curr_id]['ws_addr'];
+            $this->curr_id[$payload_data['session_id']] = [] !== $tab_ids ? $tab_ids[0] : '';
+
+            if ('' !== $this->curr_id[$payload_data['session_id']]) {
+                $this->browser_data[$payload_data['session_id']]['debug_addr'] = $this->tab_list[$payload_data['session_id']][$this->curr_id[$payload_data['session_id']]]['ws_addr'];
             }
 
             unset($tab_ids);
@@ -1395,14 +1449,14 @@ class handler extends Factory
      */
     public function sendCommand(agent_core $agent_core, array $payload_data, string $action): array
     {
-        if ([] === $this->browser_data) {
+        if (!isset($this->browser_data[$payload_data['session_id']])) {
             return ['status' => 'error', 'error' => '浏览器实例未启动，请先启动浏览器。'];
         }
 
         $target_id = $payload_data['params']['target_id'] ?? '';
 
         if ('' === $target_id) {
-            $target_id = $this->curr_id;
+            $target_id = $this->curr_id[$payload_data['session_id']];
         }
 
         if ('' === $target_id) {
@@ -1410,13 +1464,13 @@ class handler extends Factory
         }
 
         // Sync debugger data from browser
-        if (!isset($this->tab_list[$target_id])) {
-            $debugger = $this->fetchDebugger($this->browser_data['debug_port']);
+        if (!isset($this->tab_list[$payload_data['session_id']][$target_id])) {
+            $debugger = $this->fetchDebugger($this->browser_data[$payload_data['session_id']]['debug_port']);
 
             if ([] !== $debugger) {
                 foreach ($debugger as $item) {
                     if (isset($item['id']) && $item['id'] === $target_id && $item['type'] === 'page') {
-                        $this->tab_list[$target_id] = [
+                        $this->tab_list[$payload_data['session_id']][$target_id] = [
                             'ws_addr'  => $item['webSocketDebuggerUrl'] ?? '',
                             'url'      => $item['url'] ?? '',
                             'title'    => $item['title'] ?? '',
@@ -1429,14 +1483,14 @@ class handler extends Factory
                 }
             }
 
-            if (!isset($this->tab_list[$target_id])) {
+            if (!isset($this->tab_list[$payload_data['session_id']][$target_id])) {
                 return ['status' => 'error', 'error' => '标签页`' . $target_id . '`不存在或已关闭，请调用`listTabs`查看可用标签页。'];
             }
 
             unset($debugger, $item);
         }
 
-        $tab_info = $this->tab_list[$target_id];
+        $tab_info = $this->tab_list[$payload_data['session_id']][$target_id];
 
         if ('busy' === $tab_info['status']) {
             return ['status' => 'error', 'error' => '标签页`' . $target_id . '`正忙（操作: ' . $tab_info['action'] . '），请稍后重试。'];
@@ -1444,24 +1498,25 @@ class handler extends Factory
 
         if (!in_array($action, ['createTab', 'closeTab'], true)) {
             try {
-                $this->injectScript($target_id, $agent_core);
+                $this->injectScript($target_id, $payload_data, $agent_core);
             } catch (\Throwable $throwable) {
                 $agent_core->core->utils->debug('Browser', 'Failed to inject: ' . $throwable->getMessage(), 'trace');
                 unset($throwable);
             }
         }
 
-        $this->tab_list[$target_id]['status'] = 'busy';
-        $this->tab_list[$target_id]['action'] = $action;
+        $this->tab_list[$payload_data['session_id']][$target_id]['status'] = 'busy';
+        $this->tab_list[$payload_data['session_id']][$target_id]['action'] = $action;
 
         $ws_addr = $tab_info['ws_addr'] ?? '';
 
         if ('' === $ws_addr) {
-            unset($this->tab_list[$target_id]);
+            unset($this->tab_list[$payload_data['session_id']][$target_id]);
 
-            if ($this->curr_id === $target_id) {
-                $tab_ids       = array_keys($this->tab_list);
-                $this->curr_id = [] !== $tab_ids ? $tab_ids[0] : '';
+            if ($this->curr_id[$payload_data['session_id']] === $target_id) {
+                $tab_ids = array_keys($this->tab_list[$payload_data['session_id']]);
+
+                $this->curr_id[$payload_data['session_id']] = [] !== $tab_ids ? $tab_ids[0] : '';
                 unset($tab_ids);
             }
 
@@ -1489,8 +1544,8 @@ class handler extends Factory
             $command  = $this->buildCommand($action, $payload_data['params'] ?? [], $cmd_id);
 
             if ('' === $command) {
-                $this->tab_list[$target_id]['status'] = 'ready';
-                $this->tab_list[$target_id]['action'] = 'idle';
+                $this->tab_list[$payload_data['session_id']][$target_id]['status'] = 'ready';
+                $this->tab_list[$payload_data['session_id']][$target_id]['action'] = 'idle';
 
                 return [
                     'status' => 'error',
@@ -1544,8 +1599,8 @@ class handler extends Factory
                 break;
             }
 
-            $this->tab_list[$target_id]['status'] = 'ready';
-            $this->tab_list[$target_id]['action'] = 'idle';
+            $this->tab_list[$payload_data['session_id']][$target_id]['status'] = 'ready';
+            $this->tab_list[$payload_data['session_id']][$target_id]['action'] = 'idle';
 
             if ([] === $msg_data) {
                 if ('' !== $raw_msg) {
@@ -1566,19 +1621,20 @@ class handler extends Factory
                 $agent_core->core->utils->debug('Browser', 'CDP error: ' . ($msg_data['error']['message'] ?? '未知错误'), 'debug');
 
                 if (in_array($action, ['switchTab', 'closeTab'], true)) {
-                    unset($this->tab_list[$target_id]);
+                    unset($this->tab_list[$payload_data['session_id']][$target_id]);
 
-                    if ([] === $this->tab_list) {
+                    if ([] === ($this->tab_list[$payload_data['session_id']] ?? [])) {
                         $this->close($payload_data, $agent_core);
                         return ['status' => 'error', 'error' => '最后一个标签页已失效，浏览器已关闭。'];
                     }
 
-                    if ($this->curr_id === $target_id) {
-                        $tab_ids       = array_keys($this->tab_list);
-                        $this->curr_id = [] !== $tab_ids ? $tab_ids[0] : '';
+                    if ($this->curr_id[$payload_data['session_id']] === $target_id) {
+                        $tab_ids = array_keys($this->tab_list[$payload_data['session_id']]);
 
-                        if ('' !== $this->curr_id) {
-                            $this->browser_data['debug_addr'] = $this->tab_list[$this->curr_id]['ws_addr'];
+                        $this->curr_id[$payload_data['session_id']] = [] !== $tab_ids ? $tab_ids[0] : '';
+
+                        if ('' !== $this->curr_id[$payload_data['session_id']]) {
+                            $this->browser_data[$payload_data['session_id']]['debug_addr'] = $this->tab_list[$payload_data['session_id']][$this->curr_id[$payload_data['session_id']]]['ws_addr'];
                         }
 
                         unset($tab_ids);
@@ -1669,17 +1725,17 @@ class handler extends Factory
                 $nav_url = ($payload_data['params']['url'] ?? '');
 
                 if ('' !== $nav_url) {
-                    $this->tab_list[$target_id]['url'] = $nav_url;
+                    $this->tab_list[$payload_data['session_id']][$target_id]['url'] = $nav_url;
                 }
 
                 unset($nav_url);
             }
 
             if ('switchTab' === $action) {
-                $this->curr_id = $target_id;
+                $this->curr_id[$payload_data['session_id']] = $target_id;
 
-                if (isset($this->tab_list[$target_id]['ws_addr'])) {
-                    $this->browser_data['debug_addr'] = $this->tab_list[$target_id]['ws_addr'];
+                if (isset($this->tab_list[$payload_data['session_id']][$target_id]['ws_addr'])) {
+                    $this->browser_data[$payload_data['session_id']]['debug_addr'] = $this->tab_list[$payload_data['session_id']][$target_id]['ws_addr'];
                 }
             }
 
