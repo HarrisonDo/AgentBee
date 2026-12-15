@@ -54,7 +54,7 @@ export function MobileHeader({
 
   return (
     <header className="shrink-0 border-b border-line pt-[env(safe-area-inset-top)]">
-      <div className="flex h-11 items-center gap-1 px-1.5">
+      <div className="flex h-10 items-center gap-1 px-1.5">
         {subViewOpen ? (
           <Button
             size="icon-lg"
@@ -85,7 +85,15 @@ export function MobileHeader({
           </Button>
         )}
 
-        <div className="flex min-w-0 flex-1 flex-col items-start">
+        {view === 'chat' ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <strong className="truncate text-sm font-medium text-fg" title={title}>{title}</strong>
+            <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', dotTone)} />
+            <span className="shrink-0 text-2xs text-fg-muted">
+              {connectionState === 'connected' ? t.connected : connectionState === 'connecting' || connectionState === 'retrying' ? t.connecting : t.notConnected}
+            </span>
+          </div>
+        ) : <div className="flex min-w-0 flex-1 flex-col items-start">
           <span className="w-full truncate text-sm font-medium text-fg" title={title}>
             {title}
           </span>
@@ -94,16 +102,9 @@ export function MobileHeader({
               t.settingsSubtitle
             ) : pluginsOpen ? (
               `${t.pluginsSubtitle} · ${pluginMode === 'live' ? t.pluginLiveBadge : t.pluginPreviewBadge}`
-            ) : (
-              <>
-                <span aria-hidden className={cn('size-1 shrink-0 rounded-full', dotTone)} />
-                {connectionState === 'connected' ? t.connected
-                  : connectionState === 'connecting' || connectionState === 'retrying' ? t.connecting
-                    : t.notConnected}
-              </>
-            )}
+            ) : null}
           </span>
-        </div>
+        </div>}
 
         {view === 'chat' && experts.length ? (
           <Button
