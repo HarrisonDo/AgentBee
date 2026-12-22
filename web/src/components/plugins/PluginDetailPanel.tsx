@@ -1,4 +1,4 @@
-import { pluginStatus } from '../../core/pluginStore';
+import { pluginNeedsConfiguration, pluginStatus } from '../../core/pluginStore';
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import {
@@ -33,6 +33,7 @@ export function PluginDetailPanel({ plugin }: { plugin: PluginItem }) {
   const [tab, setTab] = useState<DetailTab>('overview');
   const hasConfig = plugin.config !== 'none';
   const toggling = togglingIds.includes(plugin.id);
+  const needsConfigFirst = pluginNeedsConfiguration(plugin);
   const tabAvailable = tab !== 'config' || hasConfig;
 
   // 切换插件时回到概览页并清搜索词。
@@ -95,13 +96,18 @@ export function PluginDetailPanel({ plugin }: { plugin: PluginItem }) {
               <div className="min-w-0">
                 <p className="text-xs font-medium text-fg">{t.pluginEnabledLabel}</p>
                 <p className="mt-0.5 text-2xs leading-relaxed text-fg-faint">
-                  {plugin.toggleable === false ? t.pluginCore : t.pluginEnabledHint}
+                  {plugin.toggleable === false
+                    ? t.pluginCore
+                    : needsConfigFirst ? t.pluginConfigRequiredToEnable : t.pluginEnabledHint}
                 </p>
               </div>
-              <div className="flex h-9 shrink-0 items-center mobile:h-11">
+              <div
+                className="flex h-9 shrink-0 items-center mobile:h-11"
+                title={needsConfigFirst ? t.pluginConfigRequiredToEnable : undefined}
+              >
                 <Switch
                   checked={plugin.enabled}
-                  disabled={plugin.toggleable === false || toggling}
+                  disabled={plugin.toggleable === false || needsConfigFirst || toggling}
                   aria-label={`${t.pluginEnabledLabel}: ${plugin.name}`}
                   onCheckedChange={(enabled) => pluginStore.togglePlugin(plugin.id, enabled)}
                 />
@@ -152,7 +158,7 @@ export function PluginDetailPanel({ plugin }: { plugin: PluginItem }) {
 
               <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  size="lg"
+                  size="sm"
                   variant="outline"
                   disabled={configDraft?.loading || configDraft?.saving}
                   onClick={() => pluginStore.requestConfig(plugin.id)}
@@ -161,7 +167,7 @@ export function PluginDetailPanel({ plugin }: { plugin: PluginItem }) {
                   {configDraft?.readError ? t.retry : t.getConfig}
                 </Button>
                 <Button
-                  size="lg"
+                  size="sm"
                   variant="outline"
                   disabled={configDraft?.loading || configDraft?.saving}
                   onClick={() => pluginStore.requestDefaultConfig(plugin.id)}
@@ -170,13 +176,23 @@ export function PluginDetailPanel({ plugin }: { plugin: PluginItem }) {
                   {t.getDefaultConfig}
                 </Button>
                 <Button
-                  size="lg"
+                  size="sm"
                   variant="primary"
                   disabled={!configDraft?.loaded || Boolean(configDraft.error) || configDraft.loading || configDraft.saving}
                   onClick={() => pluginStore.saveConfig(plugin.id)}
                 >
                   {configDraft?.saving ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />}
                   {t.saveConfig}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={!plugin.configured || configDraft?.loading || configDraft?.saving}
+                  onClick={() => {
+                    if (window.confirm(`${plugin.id}\n${t.confirmDeletePluginConfig}`)) pluginStore.deleteConfig(plugin.id);
+                  }}
+                >
+                  {t.deletePluginConfig}
                 </Button>
               </div>
 

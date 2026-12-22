@@ -383,7 +383,7 @@ class go extends Factory
                 $task_list = [];
             }
 
-            if (!$pending_message && 0 === $new_messages && [] === $task_list) {
+            if (!$pending_message && 0 === $new_messages['new_count'] && [] === $task_list) {
                 continue;
             }
 
@@ -393,8 +393,8 @@ class go extends Factory
             }
 
             // Sending new messages
-            if (0 < $new_messages) {
-                $this->core->utils->debug('System', 'Sending ' . $new_messages . ' new message(s) to #' . $session['session_id'], 'trace');
+            if (0 < $new_messages['new_count']) {
+                $this->core->utils->debug('System', 'Sending ' . $new_messages['new_count'] . ' new message(s) to #' . $session['session_id'], 'trace');
             }
 
             // Run scheduled tasks
@@ -633,7 +633,7 @@ class go extends Factory
                 $this->core->utils->debug('System', 'LLM is busy, ' . count($result['content']) . ' message(s) queued for #' . $data['sessionId'], 'trace');
 
                 foreach ($result['content'] as $msg_line) {
-                    $this->core->context->addMessageQueue($data['sessionId'], WORKER_MAIN, $msg_line);
+                    $this->core->context->addMessageQueue($data['sessionId'], $data['messageId'], WORKER_MAIN, $msg_line);
                 }
 
                 unset($msg_line);
@@ -798,8 +798,8 @@ class go extends Factory
                     $content['content'] = $payload['data']['content'];
                 }
 
-                if (isset($payload['data']['reasoning_content']) && '' !== $payload['data']['reasoning_content']) {
-                    $content['reasoning_content'] = $payload['data']['reasoning_content'];
+                if (isset($payload['data']['reasons']) && '' !== $payload['data']['reasons']) {
+                    $content['reasoning_content'] = $payload['data']['reasons'];
                 }
 
                 $this->memory->saveChat(
@@ -895,55 +895,63 @@ class go extends Factory
     {
         $tool_calls = [];
 
-        foreach ($payload['data'] as $data) {
-            if (!isset($data['handler_args']['action'])) {
+        foreach ($payload['data']['calls'] as $data) {
+            if (!isset($data['args']['action'])) {
                 $this->core->utils->debug('Handler', 'Handle action NOT found!', 'debug');
                 continue;
             }
 
-            $this->core->utils->debug('Handler', 'Calling ' . $data['tool_calls']['name'], 'trace');
+            $this->core->utils->debug('Handler', 'Calling ' . $data['tool']['name'], 'trace');
 
-            $tool_calls[$data['tool_calls']['id']]['response'] = [
-                'content' => $data['tool_calls']['content']
+            // Copy content and reset
+            $tool_calls[$data['tool']['id']]['response'] = [
+                'content' => $payload['data']['content']
             ];
 
-            if (isset($data['tool_calls']['reasoning_content']) && '' !== $data['tool_calls']['reasoning_content']) {
-                $tool_calls[$data['tool_calls']['id']]['response']['reasoning_content'] = $data['tool_calls']['reasoning_content'];
+            $payload['data']['content'] = '';
+
+            // Copy reasons and reset
+            if (isset($payload['data']['reasons']) && '' !== $payload['data']['reasons']) {
+                $tool_calls[$data['tool']['id']]['response']['reasoning_content'] = $payload['data']['reasons'];
             }
 
-            $tool_calls[$data['tool_calls']['id']]['tools'] = [
-                'id'        => $data['tool_calls']['id'],
-                'type'      => $data['tool_calls']['type'],
-                'name'      => $data['tool_calls']['name'],
-                'arguments' => $data['tool_calls']['arguments']
+            $payload['data']['reasons'] = '';
+
+            // Merge tool data
+            $tool_calls[$data['tool']['id']]['tools'] = [
+                'id'        => $data['tool']['id'],
+                'type'      => $data['tool']['type'],
+                'name'      => $data['tool']['name'],
+                'arguments' => $data['tool']['arguments']
             ];
 
+            // Call tools
             try {
-                $this->core->IOData->src_cmd   = $data['tool_calls']['name'];
-                $this->core->IOData->src_input = $data['handler_args'];
+                $this->core->IOData->src_cmd   = $data['tool']['name'];
+                $this->core->IOData->src_input = $data['args'];
 
-                $handler = $data['handler_args']['handler']::new();
-                $result  = $handler->{$data['handler_args']['action']}($data['handler_args'], $this) ?? '工具执行完成，但未返回数据。';
+                $handler = $data['args']['handler']::new();
+                $result  = $handler->{$data['args']['action']}($data['args'], $this) ?? '工具执行完成，但未返回数据。';
 
                 if (!is_string($result)) {
                     $result = json_encode($result, JSON_FORMAT);
 
                     if (false === $result) {
-                        $result = 'Handler ERROR: ' . $data['tool_calls']['name'] . ' -> ' . json_last_error_msg();
+                        $result = 'Handler ERROR: ' . $data['tool']['name'] . ' -> ' . json_last_error_msg();
                     }
                 }
 
-                $tool_calls[$data['tool_calls']['id']]['results'] = [
-                    'id'      => $data['tool_calls']['id'],
+                $tool_calls[$data['tool']['id']]['results'] = [
+                    'id'      => $data['tool']['id'],
                     'content' => $result
                 ];
             } catch (\Throwable $throwable) {
-                $tool_calls[$data['tool_calls']['id']]['results'] = [
-                    'id'      => $data['tool_calls']['id'],
+                $tool_calls[$data['tool']['id']]['results'] = [
+                    'id'      => $data['tool']['id'],
                     'content' => $throwable->getMessage()
                 ];
 
-                $this->core->utils->debug('Handler', $data['tool_calls']['name'] . ' => ' . $throwable->getMessage(), 'trace');
+                $this->core->utils->debug('Handler', $data['tool']['name'] . ' => ' . $throwable->getMessage(), 'trace');
                 $this->core->error->exceptionHandler($throwable, false, false);
                 unset($throwable);
             }
@@ -1059,7 +1067,10 @@ class go extends Factory
 
                 if ('tools' === $payload['type']) {
                     $this->core->utils->debug($payload['sender'], '#' . $payload['sessionId'] . ' ' . $payload['workerName'] . ' is calling tools.', 'trace');
-                    $new_messages = 1;
+                    $new_messages = [
+                        'new_count'  => 1,
+                        'message_id' => $this->core->utils->UUIDv4()
+                    ];
                 } else {
                     $this->core->utils->debug($payload['sender'], '#' . $payload['sessionId'] . ' ' . $payload['workerName'] . ' reply ended.', 'trace');
                     $end_message  = $payload;
@@ -1074,7 +1085,7 @@ class go extends Factory
                 $this->setMaxTokens($payload, $llm_params);
 
                 if (WORKER_MAIN === $payload['sender']) {
-                    if (0 === $new_messages) {
+                    if (0 === $new_messages['new_count']) {
                         break;
                     }
 
@@ -1101,6 +1112,7 @@ class go extends Factory
                     if ('' !== $payload['data']) {
                         $this->core->context->addMessageQueue(
                             $payload['sessionId'],
+                            $this->core->utils->UUIDv4(),
                             WORKER_MAIN,
                             [
                                 'type'    => 'text',
@@ -1113,11 +1125,11 @@ class go extends Factory
                         );
                     }
 
-                    if (0 === $new_messages) {
+                    if (0 === $new_messages['new_count']) {
                         break;
                     }
 
-                    $this->core->utils->debug($payload['sender'], $payload['workerName'] . ' receiving ' . $new_messages . ' message(s).', 'trace');
+                    $this->core->utils->debug($payload['sender'], $payload['workerName'] . ' receiving ' . $new_messages['new_count'] . ' message(s).', 'trace');
                     $this->core->utils->setChildWorker(WORKER_CHILD, $payload['workerName'], 'status', 'busy');
                 }
 
@@ -1135,7 +1147,7 @@ class go extends Factory
                         $payload['workerName'],
                         $payload['isSubTalk'],
                         $payload['sessionId'],
-                        $payload['messageId']
+                        '' !== $new_messages['message_id'] ? $new_messages['message_id'] : $payload['messageId']
                     )
                 );
 
@@ -1261,6 +1273,7 @@ class go extends Factory
 
                     $this->core->context->addMessageQueue(
                         $payload['sessionId'],
+                        $this->core->utils->UUIDv4(),
                         WORKER_MAIN,
                         [
                             'type'    => 'text',
@@ -1290,6 +1303,7 @@ class go extends Factory
 
                 $this->core->context->addMessageQueue(
                     $payload['sessionId'],
+                    $this->core->utils->UUIDv4(),
                     $payload['workerName'],
                     [
                         'type'    => 'text',
