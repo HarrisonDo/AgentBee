@@ -4,6 +4,7 @@
  * Agent System toolset for AgentBee core
  *
  * Copyright 2026 秋水之冰 <27206617@qq.com>
+ *  Copyright 蜂小秘
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -389,45 +390,42 @@ class go extends Factory
     /**
      * Placeholder — intercepted by procWorker, forwarded to main process.
      *
-     * @param string $file_path
-     * @param array  $read_range
-     * @param string $pattern
-     * @param array  $context_lines
-     * @param bool   $ruler
-     * @param array  $crosshair
-     * @param int    $step
-     * @param int    $margin
-     * @param bool   $render_image
+     * @param string          $file_path
+     * @param string|string[] $pattern
+     * @param array           $read_range
+     * @param bool            $regex
+     * @param int             $max_matches
+     * @param array           $context_lines
+     * @param bool            $line_numbers
+     * @param array           $image_options
      *
      * @return array
      */
     public function readFile(
         string $file_path,
-        array  $read_range,
-        string $pattern = '',
+        mixed  $pattern = '',
+        array  $read_range = [],
+        bool   $regex = false,
+        int    $max_matches = 40,
         array  $context_lines = [3, 3],
-        bool   $ruler = false,
-        array  $crosshair = [],
-        int    $step = 50,
-        int    $margin = 50,
-        bool   $render_image = false
+        bool   $line_numbers = true,
+        array  $image_options = []
     ): array
     {
         $result = [
             'action'        => __FUNCTION__,
             'file_path'     => $file_path,
-            'read_range'    => $read_range,
             'pattern'       => $pattern,
+            'read_range'    => $read_range,
+            'regex'         => $regex,
+            'max_matches'   => $max_matches,
             'context_lines' => $context_lines,
-            'ruler'         => $ruler,
-            'crosshair'     => $crosshair,
-            'step'          => $step,
-            'margin'        => $margin,
-            'render_image'  => $render_image,
+            'line_numbers'  => $line_numbers,
+            'image_options' => $image_options,
             'handler'       => handler::class
         ];
 
-        unset($file_path, $read_range, $pattern, $context_lines, $ruler, $crosshair, $step, $margin, $render_image);
+        unset($file_path, $pattern, $read_range, $regex, $max_matches, $context_lines, $line_numbers, $image_options);
         return $result;
     }
 
@@ -436,19 +434,21 @@ class go extends Factory
      *
      * @param string $file_path
      * @param array  $edits
+     * @param mixed  $verify
      *
      * @return array
      */
-    public function editFile(string $file_path, array $edits): array
+    public function editFile(string $file_path, array $edits, mixed $verify = true): array
     {
         $result = [
             'action'    => __FUNCTION__,
             'file_path' => $file_path,
             'edits'     => $edits,
+            'verify'    => $verify,
             'handler'   => handler::class
         ];
 
-        unset($file_path, $edits);
+        unset($file_path, $edits, $verify);
         return $result;
     }
 

@@ -27,7 +27,10 @@ import { Input } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 
-export function SettingsView() {
+export function SettingsView({ tab, onTabChange }: {
+  tab?: string;
+  onTabChange?: (tab: string) => void;
+}) {
   const t = useLabels();
   const { agent, controller } = getAppStores();
 
@@ -47,9 +50,13 @@ export function SettingsView() {
   const settingStatus = useStore(controller.store, (state) => state.settingStatus);
   const settingStatusTone = useStore(controller.store, (state) => state.settingStatusTone);
   const availableModels = useStore(controller.store, (state) => state.availableModels);
+  const serverVersion = useStore(controller.store, (state) => state.serverVersion);
   const canSend = useStore(agent.store, (state) => state.canSend);
 
   const basic = getBasicSettings(agentConfig);
+  const serverVersionText = serverVersion
+    ? (serverVersion.backend || [serverVersion.agent, serverVersion.nervsys].filter(Boolean).join(' · '))
+    : '';
   const connected = connectionState === 'connected';
   const connecting = connectionState === 'connecting';
   const connectionErrorText = connectionError
@@ -63,12 +70,13 @@ export function SettingsView() {
     if (!canSend || requestedConfigRef.current) return;
     requestedConfigRef.current = true;
     controller.requestServerConfig();
+    controller.requestServerVersion();
   }, [canSend, controller]);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 mobile:px-2.5">
       <div className="mx-auto grid w-full max-w-[46rem] gap-4 has-[#advanced-config-json]:min-h-full">
-        <Tabs defaultValue="appearance" className="grid min-w-0 gap-3 has-[#advanced-config-json]:grid-rows-[auto_1fr]">
+        <Tabs value={tab} onValueChange={onTabChange} defaultValue="appearance" className="grid min-w-0 gap-3 has-[#advanced-config-json]:grid-rows-[auto_1fr]">
           <TabsList className="sm:justify-self-start mobile:grid mobile:w-full mobile:grid-cols-2 mobile:bg-transparent mobile:p-0">
             <TabsTrigger value="appearance">
               <Palette size={13} />
@@ -120,9 +128,18 @@ export function SettingsView() {
               </div>
             </Row>
 
-            <Row label={t.version} last>
+            <Row label={t.version}>
               <span className="font-mono text-2xs tabular-nums text-fg-muted" title={__APP_VERSION__}>
                 v{__APP_VERSION__}
+              </span>
+            </Row>
+
+            <Row label={t.serverVersion} last>
+              <span
+                className="font-mono text-2xs tabular-nums text-fg-muted"
+                title={serverVersionText || undefined}
+              >
+                {serverVersionText || '—'}
               </span>
             </Row>
           </TabsContent>

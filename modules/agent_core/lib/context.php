@@ -228,6 +228,25 @@ class context extends Factory
     }
 
     /**
+     * @param string $exclude_session_id
+     *
+     * @return bool
+     */
+    public function waitMessageQueue(string $exclude_session_id = ''): bool
+    {
+        $message_queue = $this->message_queue;
+
+        if ('' !== $exclude_session_id) {
+            unset($message_queue[$exclude_session_id]);
+        }
+
+        $wait_message = (0 < count($message_queue));
+
+        unset($exclude_session_id, $message_queue);
+        return $wait_message;
+    }
+
+    /**
      * @param string $session_id
      * @param string $worker_name
      *
@@ -531,19 +550,19 @@ class context extends Factory
 
     /**
      * @param string $session_id
-     * @param bool   $pending
+     * @param int    $pending_seconds // 0: disable pending
      *
      * @return void
      */
-    public function messagePending(string $session_id, bool $pending = true): void
+    public function messagePending(string $session_id, int $pending_seconds): void
     {
-        if ($pending) {
-            $this->message_pending[$session_id] = time();
+        if (0 < $pending_seconds) {
+            $this->message_pending[$session_id] = time() + $pending_seconds;
         } else {
             unset($this->message_pending[$session_id]);
         }
 
-        unset($session_id, $pending);
+        unset($session_id, $pending_seconds);
     }
 
     /**
@@ -554,7 +573,7 @@ class context extends Factory
     public function isMessagePending(string $session_id): bool
     {
         if (isset($this->message_pending[$session_id])) {
-            $on_send = time() - $this->message_pending[$session_id] > 20;
+            $on_send = time() > $this->message_pending[$session_id];
         } else {
             $on_send = false;
         }

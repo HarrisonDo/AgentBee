@@ -4,6 +4,7 @@
  * Agent System toolset for AgentBee core
  *
  * Copyright 2026 秋水之冰 <27206617@qq.com>
+ *  Copyright 蜂小秘
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -108,21 +109,32 @@ class skills
                 'type'     => 'function',
                 'function' => [
                     'name'        => 'readFile',
-                    'description' => '读取/搜索文本、载入图片或读取二进制。文本自动转UTF-8，支持LF/CRLF，单行≤16MB。返回file_type；带行号的文本content、total_lines，搜索另含total_matches；二进制含十六进制content、total_bytes；图片默认按长边2048px缩放载入视觉上下文。',
+                    'description' => '读取或搜索文件内容；文本返回content、total_lines、encoding、line_ending、bom；二进制返回十六进制content、total_bytes、bytes_read；图片载入视觉上下文。',
                     'parameters'  => [
                         'type'       => 'object',
                         'properties' => [
-                            'file_path'     => ['type' => 'string', 'description' => '本地文件路径。'],
-                            'read_range'    => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => '文本：1、[]：全文读取/搜索；2、[起始行,结束行]：首项为正数，行号从1起，含首尾；3、[倒数起始行,读取行数]：首项为-N，表示倒数第N行，-1为末行；从该行向文件末尾读取指定行数，含该行，行数0读至末尾。二进制：[]：读取全部；[字节偏移,字节数]：偏移为非负整数，从0起，字节数0读至末尾。文本/二进制：范围超出文件头尾时截断。图片：传[]。'],
-                            'pattern'       => ['type' => 'string', 'default' => '', 'description' => '在read_range内逐行匹配文本，忽略大小写（非正则，符号视作普通字符）。全文搜索传read_range=[]。禁止换行/NUL。空=读取。二进制须为空，图片忽略。'],
-                            'context_lines' => ['type' => 'array', 'items' => ['type' => 'integer'], 'default' => [3, 3], 'description' => '搜索上下文[前行数,后行数]，须为两个非负整数；限于read_range，重叠去重。普通文本读取仍校验；图片、二进制忽略。'],
-                            'ruler'         => ['type' => 'boolean', 'default' => false, 'description' => '四周留白带网格标尺：原图叠加坐标网格与像素刻度，刻度读数即该图像素坐标。仅图片有效。'],
-                            'crosshair'     => ['type' => 'array', 'items' => ['type' => 'integer'], 'default' => [], 'description' => '四周留白带坐标十字线：在原图像素坐标[x,y]画红十字并标注x=、y=，可与ruler共存；空数组=不画。仅图片有效。'],
-                            'step'          => ['type' => 'integer', 'default' => 50, 'description' => '网格间隔像素，仅ruler生效。'],
-                            'margin'        => ['type' => 'integer', 'default' => 50, 'description' => '四周留白像素，容纳刻度与标签；ruler/crosshair共用。'],
-                            'render_image'  => ['type' => 'boolean', 'default' => false, 'description' => '将图片展示给用户；不影响模型载入。仅图片有效。']
+                            'file_path'     => ['type' => 'string', 'description' => '文件路径。'],
+                            'pattern'       => ['type' => ['string', 'array'], 'default' => '', 'description' => '搜索内容，不分大小写，字符串或字符串数组（任一命中，建议控制元素数量以免内存溢出）；命中行前缀>>，空为只读不搜。仅文本生效。'],
+                            'read_range'    => ['type' => 'array', 'items' => ['type' => 'integer'], 'default' => [], 'description' => '文本：[起始行,结束行]（行号从1起，0为末尾，支持[-N,行数]：从末尾倒数行号读取指定行数）；二进制：[字节偏移,字节数]（偏移从0起，读取指定字节数，0为读至末尾）；[]为读取全文；图片忽略。'],
+                            'regex'         => ['type' => 'boolean', 'default' => false, 'description' => 'pattern按正则解析，仅文本生效；JSON里反斜杠须双写。'],
+                            'max_matches'   => ['type' => 'integer', 'default' => 40, 'minimum' => 1, 'maximum' => 200, 'description' => '最多返回的命中数量，上下文行不计，仅文本生效。建议控制返回数量以免内存溢出。'],
+                            'context_lines' => ['type' => 'array', 'items' => ['type' => 'integer'], 'default' => [3, 3], 'description' => '命中行上下文[前,后]行数，仅文本搜索生效。'],
+                            'line_numbers'  => ['type' => 'boolean', 'default' => true, 'description' => '每行前加"N: "行号，仅文本生效。editFile按行修改的参考。'],
+                            'image_options' => [
+                                'type'        => 'object',
+                                'default'     => [],
+                                'description' => '图片专用选项。',
+                                'properties'  => [
+                                    'ruler'     => ['type' => 'boolean', 'default' => false, 'description' => '叠加坐标网格与像素刻度。'],
+                                    'crosshair' => ['type' => 'array', 'items' => ['type' => 'integer'], 'default' => [], 'description' => '在像素坐标[x,y]画十字标记。'],
+                                    'original'  => ['type' => 'boolean', 'default' => false, 'description' => '按原图尺寸载入，不缩放。'],
+                                    'step'      => ['type' => 'integer', 'default' => 50, 'description' => '网格间隔像素。'],
+                                    'margin'    => ['type' => 'integer', 'default' => 50, 'description' => '四周留白像素。'],
+                                    'render'    => ['type' => 'boolean', 'default' => false, 'description' => '把图片展示给用户。']
+                                ]
+                            ]
                         ],
-                        'required'   => ['file_path', 'read_range']
+                        'required'   => ['file_path']
                     ]
                 ]
             ],
@@ -130,27 +142,37 @@ class skills
                 'type'     => 'function',
                 'function' => [
                     'name'        => 'editFile',
-                    'description' => '创建、覆写或编辑文件，支持全文写入、原文替换和按行增删改。按行编辑前先用readFile核对行号。返回最终字节数bytes_written及逐项结果edits，含replace时另返回替换次数replacements。',
+                    'description' => '创建、覆写或编辑文件。write与write_base64覆写或清空时建议先备份。文本按原编码与原行尾读写。返回file_path、bytes_written及逐项edits结果；全为write_base64时附total_bytes，掺文本编辑则附total_lines与encoding。',
                     'parameters'  => [
                         'type'       => 'object',
                         'properties' => [
-                            'file_path' => ['type' => 'string', 'description' => '目标路径；新建文件首项须为write或write_base64，自动创建父目录。'],
+                            'file_path' => ['type' => 'string', 'description' => '目标路径。自动创建父目录，文件不存在时首项须为write或write_base64。'],
                             'edits'     => [
-                                'type'        => 'array', 'minItems' => 1,
-                                'description' => '依次执行的编辑列表，多余字段忽略；任一项失败均不提交文件。除write_base64外，原文件及文本输入须为无NUL的UTF-8，仅支持LF/CRLF，结果单行≤16MB，换行统一LF。行号按上一步结果计算，从1起；空文件0行，末尾换行不另计行。行操作保留BOM；全文写入以new为准。编辑符号链接将替换链接本身，不写穿目标。',
+                                'type'        => 'array',
+                                'minItems'    => 1,
+                                'description' => '按顺序执行（任一项失败整体不提交）；每项仅认括号内字段：write/write_base64（new、append）；replace（old、new、count、regex、ignore_case、start、end）；insert_lines（new、line、before、after、anchor）；replace_lines（new、start、end、before、after、anchor）；行号从1起、负数从末尾倒数；后项以前项结果为基准。',
                                 'items'       => [
-                                    'type'       => 'object', 'additionalProperties' => true,
-                                    'properties' => [
-                                        'op'    => ['type' => 'string', 'enum' => ['write', 'write_base64', 'replace', 'insert_lines', 'replace_lines'], 'description' => '必填：操作方式。write：全文重写；write_base64：Base64解码后原样覆写字节，不校验编码；replace：替换所有非重叠匹配；insert_lines：在指定行前插入；replace_lines：替换指定行段。'],
-                                        'old'   => ['type' => 'string', 'description' => 'replace必填：非空原文，区分大小写，可跨行或匹配BOM，换行按LF比对；未命中则失败。'],
-                                        'new'   => ['type' => 'string', 'description' => '必填：写入内容，不额外解码转义。write_base64须用标准Base64，含必要填充，无空白或data URI前缀。空串：全文写入为清空文件，替换为删除匹配文本或指定行段，插入为不添加内容。行操作自动补齐必要的分隔LF；末尾追加不补尾LF，替换至末尾仅在原文件有尾LF且new非空时补齐。'],
-                                        'line'  => ['type' => 'integer', 'minimum' => 1, 'description' => 'insert_lines必填：插入位置，范围1至总行数+1；总行数+1表示追加。'],
-                                        'start' => ['type' => 'integer', 'minimum' => 1, 'description' => 'replace_lines必填：起始行，包含本行。'],
-                                        'end'   => ['type' => 'integer', 'minimum' => 1, 'description' => 'replace_lines必填：结束行，包含本行；start≤end≤总行数。']
+                                    'type'                 => 'object',
+                                    'additionalProperties' => false,
+                                    'properties'           => [
+                                        'op'          => ['type' => 'string', 'enum' => ['write', 'write_base64', 'replace', 'insert_lines', 'replace_lines'], 'description' => 'write覆写或追加；write_base64二进制覆写或追加；replace替换文本；insert_lines插入行；replace_lines替换行段。'],
+                                        'new'         => ['type' => 'string', 'description' => '写入内容；行编辑按换行分隔多行，空串=清空或删除。write_base64须为标准Base64。regex下可引用捕获组：$0、$n、${name}，字面$写为$$或\$，字面\改写为\\\\。'],
+                                        'old'         => ['type' => 'string', 'description' => '仅replace必填：要替换的原文，区分大小写，可跨行；子串匹配。'],
+                                        'append'      => ['type' => 'boolean', 'default' => false, 'description' => '仅write与write_base64：true追加，缺省覆写。'],
+                                        'count'       => ['type' => 'integer', 'minimum' => 1, 'description' => '仅replace：期望命中处数，实际不符则报错；只换首处传1。'],
+                                        'regex'       => ['type' => 'boolean', 'default' => false, 'description' => '仅replace：old按正则解析，分隔符/，跨行的^与$写(?m)。'],
+                                        'ignore_case' => ['type' => 'boolean', 'default' => false, 'description' => '仅replace：忽略大小写。'],
+                                        'line'        => ['type' => 'integer', 'description' => '仅insert_lines：插到该行之前，与before、after互斥。'],
+                                        'start'       => ['type' => 'integer', 'description' => '起始行。replace_lines为待替换首行；replace为限定范围起始行。'],
+                                        'end'         => ['type' => 'integer', 'description' => '结束行（含），缺省同start。'],
+                                        'before'      => ['type' => 'string', 'description' => '按单行内容定位，不分大小写。insert_lines插在命中行前；replace_lines单独用换命中行本身。'],
+                                        'after'       => ['type' => 'string', 'description' => '同上，插在命中行后；与before同用则换两锚点之间、不含锚点行。'],
+                                        'anchor'      => ['type' => 'string', 'enum' => ['first', 'last'], 'description' => '配合before或after：多行命中时取首处或末处，缺省要求唯一。']
                                     ],
-                                    'required'   => ['op', 'new']
+                                    'required'             => ['op', 'new']
                                 ]
-                            ]
+                            ],
+                            'verify'    => ['type' => 'boolean', 'default' => true, 'description' => 'true提交前回读校验UTF-8与行尾；write_base64不校验。']
                         ],
                         'required'   => ['file_path', 'edits']
                     ]

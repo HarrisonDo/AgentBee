@@ -34,7 +34,6 @@ class responses extends stream
     public string $assistant_content = '';
     public string $reasoning_content = '';
 
-    public string $message_type  = 'content';
     public string $finish_reason = 'undefined';
 
     /**
@@ -71,6 +70,31 @@ class responses extends stream
                     break;
 
                 case 'assistant':
+                    if (isset($event['reasoning_content']) && '' !== $event['reasoning_content']) {
+                        $messages[] = [
+                            'type'    => 'reasoning',
+                            'summary' => [
+                                [
+                                    'type' => 'summary_text',
+                                    'text' => $event['reasoning_content']
+                                ]
+                            ],
+                        ];
+                    }
+
+                    if (isset($event['content']) && '' !== $event['content']) {
+                        $messages[] = [
+                            'type'    => 'message',
+                            'role'    => 'assistant',
+                            'content' => [
+                                [
+                                    'type' => 'output_text',
+                                    'text' => $event['content']
+                                ]
+                            ]
+                        ];
+                    }
+
                     if (isset($event['tool_calls']) && [] !== $event['tool_calls']) {
                         $messages[] = [
                             'type'      => 'function_call',
@@ -185,7 +209,6 @@ class responses extends stream
         $this->tool_calls        = [];
         $this->reasoning_content = '';
         $this->assistant_content = '';
-        $this->message_type      = 'content';
         $this->finish_reason     = 'undefined';
 
         unset($key, $data, $finished, $metadata);
@@ -218,18 +241,7 @@ class responses extends stream
                 $this->finish_reason = 'error';
                 break;
 
-            case 'response.output_text.delta':
-                if (isset($chunk['delta']) && '' !== $chunk['delta']) {
-                    if ('content' === $this->message_type) {
-                        $this->assistant_content .= $chunk['delta'];
-                    } elseif ('think' === $this->message_type) {
-                        $this->reasoning_content .= $chunk['delta'];
-                    }
-
-                    $this->output('stream', $this->message_type, $metadata, $chunk['delta']);
-                }
-                break;
-
+            case 'response.reasoning_text.delta':
             case 'response.reasoning_summary_text.delta':
                 if (isset($chunk['delta']) && '' !== $chunk['delta']) {
                     if ($this->core->utils->config->agent_config['agent_llm']['keep_reasons'] ?? false) {
@@ -237,6 +249,13 @@ class responses extends stream
                     }
 
                     $this->output('stream', 'think', $metadata, $chunk['delta']);
+                }
+                break;
+
+            case 'response.output_text.delta':
+                if (isset($chunk['delta']) && '' !== $chunk['delta']) {
+                    $this->assistant_content .= $chunk['delta'];
+                    $this->output('stream', 'content', $metadata, $chunk['delta']);
                 }
                 break;
 
