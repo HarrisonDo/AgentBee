@@ -34,6 +34,8 @@ class go extends Factory
     public memory  $memory;
     public message $message;
 
+    public mixed $boot_fp;
+
     public int $keep_pairs = 2;
 
     public bool $ctx_warning = false;
@@ -108,7 +110,7 @@ class go extends Factory
                 $this->core->app->script_path,
                 '/modules/agent_openai/go/' . $worker_type,
                 $this->core->utils->config->user_name,
-                $this->core->utils->config->IOData->src_input['port'] ?? 8686
+                $this->core->utils->config->user_port
             ]
         )->run($proc_idx);
 
@@ -141,6 +143,31 @@ class go extends Factory
     }
 
     /**
+     * @param string $name
+     * @param int    $port
+     *
+     * @return void
+     * @throws \ReflectionException
+     * @throws \Exception
+     */
+    public function reboot(string $name, int $port): void
+    {
+        sleep(3);
+
+        $this->core->caller->runAsync(
+            $this->core->OSMgr->getPhpPath() . ' '
+            . $this->core->app->script_path . ' '
+            . '/modules/agent_core/go/start '
+            . $name . ' '
+            . $port,
+            true,
+            true
+        );
+
+        unset($name, $port);
+    }
+
+    /**
      * Start WebSocket server and worker process.
      *
      * @return void
@@ -149,24 +176,25 @@ class go extends Factory
      */
     public function start(): void
     {
-        $boot_file = $this->core->utils->config->user_path . DIRECTORY_SEPARATOR . '.boot';
-        $flock_fp  = fopen($boot_file, 'c+');
+        $boot_fp = fopen($this->core->utils->config->boot_file, 'c+');
 
-        if (!flock($flock_fp, LOCK_EX | LOCK_NB)) {
+        if (!flock($boot_fp, LOCK_EX | LOCK_NB)) {
             $this->core->utils->debug('System', 'AgentBee already running, exit!', 'debug');
             return;
         }
 
         register_shutdown_function(
-            function () use ($flock_fp): void
+            function () use ($boot_fp): void
             {
-                flock($flock_fp, LOCK_UN);
+                flock($boot_fp, LOCK_UN);
+                fclose($boot_fp);
+                unset($boot_fp);
             }
         );
 
         $boot_time = $this->core->utils->OSMgr->getBootInfo();
 
-        $this->core->utils->cleanPids(fgets($flock_fp) === $boot_time);
+        $this->core->utils->cleanPids(fgets($boot_fp) === $boot_time);
 
         $occupied_pids = $this->core->OSMgr->findPidsByPortState($this->core->utils->config->agent_config['agent_server']['port'], 'LISTEN');
 
@@ -175,9 +203,11 @@ class go extends Factory
             return;
         }
 
-        rewind($flock_fp);
-        ftruncate($flock_fp, 0);
-        fwrite($flock_fp, $boot_time);
+        rewind($boot_fp);
+        ftruncate($boot_fp, 0);
+        fwrite($boot_fp, $boot_time);
+
+        $this->boot_fp = $boot_fp;
 
         $memory_limit = $this->core->utils->config->agent_config['memory_limit'] ?? '4G';
 
@@ -694,7 +724,9 @@ class go extends Factory
         }
 
         while (null !== ($buffer = array_shift($this->core->utils->message_buffers))) {
-            $this->core->sendMessage($buffer);
+            if (0 === $this->core->sendMessage($buffer)) {
+                break;
+            }
         }
 
         unset($socket_id, $buffer);

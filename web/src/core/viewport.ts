@@ -17,48 +17,189 @@ export interface ViewportSyncOptions {
 
 export function installViewportSync(options: ViewportSyncOptions = {}): () => void {
   let frame: number | null = null;
+  let settleTimer: number | undefined;
+  let keyboardSettleTimer: number | undefined;
+  const style = document.documentElement.style;
+  const ua = options.userAgent ?? navigator.userAgent;
+  const isAndroidChrome = /Android/i.test(ua) && /Chrome\//i.test(ua)
+    && !/EdgA\/|OPR\/|SamsungBrowser\//i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  style.setProperty('--composer-focus-lift', isAndroidChrome ? '8px' : '0px');
+  // 仅在安装时标记能力。焦点变化不切换样式，底部安全区跟随外壳的实测高度。
+  const useIOSInsets = isIOS && !!window.visualViewport && window.CSS?.supports?.('height', '100svh');
+  if (useIOSInsets) document.documentElement.setAttribute('data-ios-viewport', '');
+  let lastHeight = -1;
+  let lastOffset = -1;
+
+  // WebKit 可能延迟通知键盘尺寸。只在开合期间短暂补采样，不预测键盘位置。
+  // 输入栏必须一直留在原来的 flex 布局里，不能另外平移或覆盖 shell 的高度：
+  // 键盘弹起时 height 变小而 offsetTop 增大，两者之和可能根本没变。
+  let trackUntil = 0;
 
   function updateViewport() {
-    frame = null;
     const viewport = window.visualViewport;
     if (viewport && viewport.scale !== 1) return;
+    const height = Math.round(viewport?.height ?? window.innerHeight);
+    const offsetTop = Math.max(0, Math.round(viewport?.offsetTop ?? 0));
+    if (!Number.isFinite(height) || height <= 0 || !Number.isFinite(offsetTop)) return;
 
-    const height = viewport?.height ?? window.innerHeight;
-    const offsetTop = Math.max(0, viewport?.offsetTop ?? 0);
-    // Ignore transient invalid measurements instead of collapsing the shell.
-    if (!Number.isFinite(height) || height <= 0) return;
+    // 同一帧先读取完整几何，再按需写入。两次写入之间不读取布局。
+    if (height !== lastHeight) {
+      lastHeight = height;
+      style.setProperty('--app-height', `${height}px`);
+    }
+    if (offsetTop !== lastOffset) {
+      lastOffset = offsetTop;
+      style.setProperty('--app-offset-top', `${offsetTop}px`);
+    }
+  }
 
-    const style = document.documentElement.style;
-    const ua = options.userAgent ?? navigator.userAgent;
-    const isAndroidChrome = /Android/i.test(ua) && /Chrome\//i.test(ua)
-      && !/EdgA\/|OPR\/|SamsungBrowser\//i.test(ua);
-    style.setProperty('--composer-focus-lift', isAndroidChrome ? '8px' : '0px');
-    style.setProperty('--app-height', `${height}px`);
-    style.setProperty('--app-offset-top', `${offsetTop}px`);
+  function tick() {
+    frame = null;
+    updateViewport();
+    if (performance.now() < trackUntil) scheduleUpdate();
   }
 
   function scheduleUpdate() {
-    if (frame === null) frame = window.requestAnimationFrame(updateViewport);
+    if (frame === null) frame = window.requestAnimationFrame(tick);
   }
 
+  function onFocusChange(event: FocusEvent) {
+    const input = event.target;
+    if (!isIOS || !window.visualViewport || !(input instanceof HTMLTextAreaElement)
+      || !input.matches('.mobile-shell .chat-input')) {
+      resync();
+      return;
+    }
+    // 部分 Safari 版本只在动画终点触发 resize；另一些会把高度与偏移分两帧更新。
+    // 快速收展共用同一个 rAF，不启动第二个定位流程，也没有需要撤销的临时样式。
+    trackUntil = performance.now() + 600;
+    scheduleUpdate();
+    // 键盘末次补读不应被控件切换或页面恢复事件取消。
+    window.clearTimeout(keyboardSettleTimer);
+    keyboardSettleTimer = window.setTimeout(scheduleUpdate, 950);
+  }
+
+  // 普通焦点和页面恢复独立补读，重叠的更新仍合并到同一帧。
+  function resync() {
+    scheduleUpdate();
+    window.clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(scheduleUpdate, 350);
+  }
+
+  function onViewportScroll() {
+    // 非编辑状态下，iOS 的页面回弹不应拖动固定外壳。
+    if (isIOS && lastOffset === 0 && !document.activeElement?.matches('input, textarea, [contenteditable]')) return;
+    scheduleUpdate();
+  }
+
+  const releaseComposerGuard = isIOS ? guardComposerScroll(scheduleUpdate) : undefined;
   updateViewport();
   window.addEventListener('resize', scheduleUpdate);
-  window.addEventListener('pageshow', scheduleUpdate);
-  document.addEventListener('focusin', scheduleUpdate);
-  document.addEventListener('focusout', scheduleUpdate);
+  window.addEventListener('pageshow', resync);
+  window.addEventListener('focus', resync);
+  document.addEventListener('visibilitychange', resync);
+  document.addEventListener('focusin', onFocusChange);
+  document.addEventListener('focusout', onFocusChange);
   window.visualViewport?.addEventListener('resize', scheduleUpdate);
-  window.visualViewport?.addEventListener('scroll', scheduleUpdate);
+  window.visualViewport?.addEventListener('scroll', onViewportScroll, { passive: true });
 
   return () => {
+    releaseComposerGuard?.();
+    window.clearTimeout(keyboardSettleTimer);
+    if (useIOSInsets) document.documentElement.removeAttribute('data-ios-viewport');
     if (frame !== null) window.cancelAnimationFrame(frame);
+    window.clearTimeout(settleTimer);
     window.removeEventListener('resize', scheduleUpdate);
-    window.removeEventListener('pageshow', scheduleUpdate);
-    document.removeEventListener('focusin', scheduleUpdate);
-    document.removeEventListener('focusout', scheduleUpdate);
+    window.removeEventListener('pageshow', resync);
+    window.removeEventListener('focus', resync);
+    document.removeEventListener('visibilitychange', resync);
+    document.removeEventListener('focusin', onFocusChange);
+    document.removeEventListener('focusout', onFocusChange);
     window.visualViewport?.removeEventListener('resize', scheduleUpdate);
-    window.visualViewport?.removeEventListener('scroll', scheduleUpdate);
-    document.documentElement.style.removeProperty('--composer-focus-lift');
-    document.documentElement.style.removeProperty('--app-height');
-    document.documentElement.style.removeProperty('--app-offset-top');
+    window.visualViewport?.removeEventListener('scroll', onViewportScroll);
+    style.removeProperty('--composer-focus-lift');
+    style.removeProperty('--app-height');
+    style.removeProperty('--app-offset-top');
+  };
+}
+
+/**
+ * iOS 软键盘弹出时，即使根节点 overflow:hidden，WebKit 仍可把没有滚动目标的
+ * 上滑手势交给页面，把整个聊天壳推到键盘上方。只在聊天框聚焦时拦截这种手势。
+ */
+function guardComposerScroll(scheduleUpdate: () => void): () => void {
+  let shell: HTMLElement | null = null;
+  let gesture: { x: number; y: number; target: Element; scrollers?: HTMLElement[] } | null = null;
+
+  function start(event: TouchEvent) {
+    gesture = null;
+    if (event.touches.length !== 1 || window.visualViewport?.scale !== 1) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const touch = event.touches[0];
+    gesture = { x: touch.clientX, y: touch.clientY, target };
+  }
+
+  // 点击输入框、键盘收起和横向滑动不必同步读取祖先布局。
+  function scrollParents(target: Element) {
+    const scrollers: HTMLElement[] = [];
+    for (let node: Element | null = target; node && node !== shell; node = node.parentElement) {
+      if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight
+        && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) scrollers.push(node);
+    }
+    return scrollers;
+  }
+
+  function move(event: TouchEvent) {
+    if (!gesture || !event.cancelable || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - gesture.x;
+    const dy = touch.clientY - gesture.y;
+    gesture.x = touch.clientX;
+    gesture.y = touch.clientY;
+    // 放行横滑、下滑、选区拖动以及仍有空间的原生纵向滚动。
+    if (dy >= 0 || Math.abs(dx) >= -dy || window.visualViewport?.scale !== 1) return;
+    const input = document.activeElement;
+    if (input instanceof HTMLTextAreaElement && input.selectionStart !== input.selectionEnd) return;
+    if (window.getSelection()?.isCollapsed === false) return;
+    gesture.scrollers ??= scrollParents(gesture.target);
+    for (const node of gesture.scrollers) {
+      if (node.scrollTop + node.clientHeight < node.scrollHeight - 1) return;
+    }
+    event.preventDefault();
+  }
+
+  function end() {
+    if (gesture?.scrollers) scheduleUpdate();
+    gesture = null;
+  }
+
+  function detach() {
+    shell?.removeEventListener('touchstart', start);
+    shell?.removeEventListener('touchmove', move);
+    shell?.removeEventListener('touchend', end);
+    shell?.removeEventListener('touchcancel', end);
+    shell = null;
+    gesture = null;
+  }
+
+  function attach() {
+    const input = document.activeElement;
+    if (!input?.matches('textarea.chat-input')) return;
+    shell = input.closest<HTMLElement>('.mobile-shell');
+    shell?.addEventListener('touchstart', start, { passive: true });
+    shell?.addEventListener('touchmove', move, { passive: false });
+    shell?.addEventListener('touchend', end, { passive: true });
+    shell?.addEventListener('touchcancel', end, { passive: true });
+  }
+
+  document.addEventListener('focusin', attach);
+  document.addEventListener('focusout', detach);
+  attach();
+  return () => {
+    document.removeEventListener('focusin', attach);
+    document.removeEventListener('focusout', detach);
+    detach();
   };
 }

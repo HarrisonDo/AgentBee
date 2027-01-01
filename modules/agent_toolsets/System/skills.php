@@ -29,6 +29,19 @@ class skills
             [
                 'type'     => 'function',
                 'function' => [
+                    'name'        => 'reboot',
+                    'description' => '重启当前Agent进程，仅需要时调用；调用前先总结需执行的任务。',
+                    'parameters'  => [
+                        'type'       => 'object',
+                        'properties' => [
+                            'startup_tasks' => ['type' => 'string', 'default' => '', 'description' => '重启后执行的一次性任务，包含必要上下文；空串=无任务。']
+                        ]
+                    ]
+                ]
+            ],
+            [
+                'type'     => 'function',
+                'function' => [
                     'name'        => 'cleanContext',
                     'description' => '上下文过长时清理较早的消息，保留摘要及近期消息；返回history衔接摘要。',
                     'parameters'  => [
